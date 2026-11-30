@@ -134,6 +134,17 @@ export interface CategoryBreakdownItem {
   unlinkedCount: number;
   unlinkedCents: number;
   unlinkedUsd: number;
+  bankCount: number;
+  bankTotalCents: number;
+  bankTotalUsd: number;
+  bankLinkedCount: number;
+  bankLinkedCents: number;
+  bankLinkedUsd: number;
+  bankUnlinkedCount: number;
+  bankUnlinkedCents: number;
+  bankUnlinkedUsd: number;
+  varianceCents: number;
+  varianceUsd: number;
   subCategories: Array<{
     subCategory: string;
     count: number;

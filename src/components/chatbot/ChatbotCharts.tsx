@@ -157,15 +157,74 @@ export const DynamicChartRenderer: React.FC<{ spec: DynamicChartSpec }> = ({ spe
   );
 };
 
+const ComparativeCategoryTooltip: React.FC<{
+  active?: boolean;
+  payload?: Array<{ payload?: CategoryBreakdownItem }>;
+}> = ({ active, payload }) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const item = payload[0]?.payload;
+  if (!item) return null;
+
+  const variancePrefix = item.varianceUsd > 0 ? '+' : '';
+
+  return (
+    <div className="rounded-md border border-slate-300 bg-white px-3 py-2.5 text-xs shadow-sm">
+      <div className="font-semibold text-slate-900">{item.category}</div>
+      <div className="mt-1.5 space-y-1 font-mono tabular-nums">
+        <div className="flex items-center justify-between gap-5">
+          <span className="flex items-center gap-1.5 font-sans text-slate-600">
+            <span className="inline-block h-2 w-2 rounded-xs bg-[#0f766e]" />
+            Expense Ledger ({item.count})
+          </span>
+          <span className="font-medium text-slate-900">{formatUsd(item.totalUsd)}</span>
+        </div>
+        <div className="flex items-center justify-between gap-5">
+          <span className="flex items-center gap-1.5 font-sans text-slate-600">
+            <span className="inline-block h-2 w-2 rounded-xs bg-[#334155]" />
+            Bank Ledger ({item.bankCount})
+          </span>
+          <span className="font-medium text-slate-900">{formatUsd(item.bankTotalUsd)}</span>
+        </div>
+        <div className="flex items-center justify-between gap-5 border-t border-slate-100 pt-1">
+          <span className="font-sans text-slate-500">Diff (Exp − Bank)</span>
+          <span
+            className={`font-medium ${
+              item.varianceCents === 0
+                ? 'text-slate-600'
+                : item.varianceCents > 0
+                  ? 'text-teal-700'
+                  : 'text-amber-700'
+            }`}
+          >
+            {variancePrefix}
+            {formatUsd(item.varianceUsd)}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const CategoryBreakdownChart: React.FC<{
   items: CategoryBreakdownItem[];
-  chartMode: 'bar' | 'pie';
+  chartMode: 'bar' | 'table';
   selectedCategory: string | null;
   onSelectCategory: (category: string) => void;
-}> = ({ items, chartMode, selectedCategory, onSelectCategory }) => {
-  const topItems = items.slice(0, 10);
-
-  if (topItems.length === 0) {
+  expenseLedgerTotalUsd: number;
+  bankLedgerTotalUsd: number;
+  expenseCount: number;
+  bankExpenseCount: number;
+}> = ({
+  items,
+  chartMode,
+  selectedCategory,
+  onSelectCategory,
+  expenseLedgerTotalUsd,
+  bankLedgerTotalUsd,
+  expenseCount,
+  bankExpenseCount,
+}) => {
+  if (items.length === 0) {
     return (
       <div className="flex h-[250px] items-center justify-center text-xs text-slate-500">
         No expense categories match the active filters.
@@ -173,103 +232,221 @@ export const CategoryBreakdownChart: React.FC<{
     );
   }
 
+  const chartHeight = Math.max(265, items.length * 42 + 48);
+  const totalDiffUsd = expenseLedgerTotalUsd - bankLedgerTotalUsd;
+  const totalDiffPrefix = totalDiffUsd > 0 ? '+' : '';
+
   return (
-    <div className="h-[265px] w-full">
-      <ResponsiveContainer width="100%" height="100%">
-        {chartMode === 'pie' ? (
-          <PieChart>
-            <Pie
-              data={topItems}
-              dataKey="totalUsd"
-              nameKey="category"
-              cx="50%"
-              cy="50%"
-              innerRadius={56}
-              outerRadius={92}
-              paddingAngle={2}
-              onClick={(_entry, index) => {
-                const item = topItems[index];
-                if (item?.category) onSelectCategory(item.category);
-              }}
-              className="cursor-pointer"
-            >
-              {topItems.map((item, idx) => (
-                <Cell
-                  key={item.category}
-                  fill={CHART_PALETTE[idx % CHART_PALETTE.length]}
-                  stroke={selectedCategory === item.category ? '#0f172a' : '#ffffff'}
-                  strokeWidth={selectedCategory === item.category ? 2 : 1}
+    <div className="space-y-3">
+      {chartMode === 'table' ? (
+        <div className="max-h-[380px] overflow-auto rounded-md border border-slate-200">
+          <table className="w-full text-left text-xs">
+            <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600">
+              <tr className="border-b border-slate-200">
+                <th className="px-3 py-2 font-medium">Category</th>
+                <th className="px-3 py-2 text-right font-medium">Expense Ledger</th>
+                <th className="px-3 py-2 text-right font-medium">Bank Ledger</th>
+                <th className="px-3 py-2 text-right font-medium">Diff (Exp − Bank)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {items.map((item) => {
+                const isSelected =
+                  selectedCategory?.toLowerCase() === item.category.toLowerCase();
+                const diffPrefix = item.varianceUsd > 0 ? '+' : '';
+                return (
+                  <tr
+                    key={item.category}
+                    onClick={() => onSelectCategory(item.category)}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="px-3 py-2 font-medium text-slate-900">
+                      {item.category}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900">
+                      <span>{formatUsd(item.totalUsd)}</span>
+                      <span className="ml-1.5 text-[11px] text-slate-400">
+                        ({item.count})
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-800">
+                      <span>{formatUsd(item.bankTotalUsd)}</span>
+                      <span className="ml-1.5 text-[11px] text-slate-400">
+                        ({item.bankCount})
+                      </span>
+                    </td>
+                    <td
+                      className={`px-3 py-2 text-right font-mono tabular-nums ${
+                        item.varianceCents === 0
+                          ? 'text-slate-500'
+                          : item.varianceCents > 0
+                            ? 'text-teal-700'
+                            : 'text-amber-700'
+                      }`}
+                    >
+                      {diffPrefix}
+                      {formatUsd(item.varianceUsd)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            <tfoot className="sticky bottom-0 border-t border-slate-200 bg-slate-50 font-semibold text-slate-900">
+              <tr>
+                <td className="px-3 py-2">Total ({items.length} categories)</td>
+                <td className="px-3 py-2 text-right font-mono tabular-nums text-teal-800">
+                  {formatUsd(expenseLedgerTotalUsd)}
+                  <span className="ml-1.5 text-[11px] font-normal text-slate-500">
+                    ({expenseCount})
+                  </span>
+                </td>
+                <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900">
+                  {formatUsd(bankLedgerTotalUsd)}
+                  <span className="ml-1.5 text-[11px] font-normal text-slate-500">
+                    ({bankExpenseCount})
+                  </span>
+                </td>
+                <td
+                  className={`px-3 py-2 text-right font-mono tabular-nums ${
+                    Math.abs(totalDiffUsd) < 0.005
+                      ? 'text-slate-600'
+                      : totalDiffUsd > 0
+                        ? 'text-teal-700'
+                        : 'text-amber-700'
+                  }`}
+                >
+                  {totalDiffPrefix}
+                  {formatUsd(totalDiffUsd)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      ) : (
+        <div className="max-h-[460px] overflow-y-auto pr-1">
+          <div style={{ height: `${chartHeight}px` }} className="w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={items}
+                layout="vertical"
+                margin={{ top: 6, right: 20, left: 8, bottom: 8 }}
+                barGap={3}
+                barCategoryGap="22%"
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" horizontal={false} />
+                <XAxis
+                  type="number"
+                  tick={{ fontSize: 11, fill: '#475569' }}
+                  tickFormatter={(v) => `$${Number(v).toLocaleString()}`}
                 />
-              ))}
-            </Pie>
-            <Tooltip
-              formatter={(val) => formatUsd(Number(val))}
-              contentStyle={{
-                fontSize: '12px',
-                borderRadius: '6px',
-                border: '1px solid #cbd5e1',
-                fontFamily: 'JetBrains Mono, monospace',
-              }}
-            />
-            <Legend wrapperStyle={{ fontSize: '11px' }} />
-          </PieChart>
-        ) : (
-          <BarChart
-            data={topItems}
-            layout="vertical"
-            margin={{ top: 4, right: 18, left: 10, bottom: 4 }}
+                <YAxis
+                  type="category"
+                  dataKey="category"
+                  interval={0}
+                  width={142}
+                  tick={{ fontSize: 11, fill: '#0f172a' }}
+                  tickFormatter={(val: string) =>
+                    val.length > 21 ? `${val.slice(0, 20)}…` : val
+                  }
+                />
+                <Tooltip content={<ComparativeCategoryTooltip />} cursor={{ fill: '#f8fafc' }} />
+                <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '6px' }} />
+                <Bar
+                  dataKey="totalUsd"
+                  name="Expense Ledger"
+                  fill="#0f766e"
+                  radius={[0, 3, 3, 0]}
+                  className="cursor-pointer"
+                  onClick={(_entry, index) => {
+                    const item = items[index];
+                    if (item?.category) onSelectCategory(item.category);
+                  }}
+                >
+                  {items.map((item) => {
+                    const isDimmed =
+                      Boolean(selectedCategory) &&
+                      selectedCategory?.toLowerCase() !== item.category.toLowerCase();
+                    return (
+                      <Cell
+                        key={`exp-${item.category}`}
+                        fill="#0f766e"
+                        fillOpacity={isDimmed ? 0.35 : 1}
+                      />
+                    );
+                  })}
+                </Bar>
+                <Bar
+                  dataKey="bankTotalUsd"
+                  name="Bank Ledger"
+                  fill="#334155"
+                  radius={[0, 3, 3, 0]}
+                  className="cursor-pointer"
+                  onClick={(_entry, index) => {
+                    const item = items[index];
+                    if (item?.category) onSelectCategory(item.category);
+                  }}
+                >
+                  {items.map((item) => {
+                    const isDimmed =
+                      Boolean(selectedCategory) &&
+                      selectedCategory?.toLowerCase() !== item.category.toLowerCase();
+                    return (
+                      <Cell
+                        key={`bank-${item.category}`}
+                        fill="#334155"
+                        fillOpacity={isDimmed ? 0.35 : 1}
+                      />
+                    );
+                  })}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
+
+      {/* Totals Verification Footer matching Expense & Bank Ledger KPIs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#0f766e]" />
+            <span className="text-slate-600">Expense Ledger Total:</span>
+            <span className="font-mono font-semibold tabular-nums text-slate-900">
+              {formatUsd(expenseLedgerTotalUsd)}
+            </span>
+            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+              ({expenseCount})
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#334155]" />
+            <span className="text-slate-600">Bank Ledger Total:</span>
+            <span className="font-mono font-semibold tabular-nums text-slate-900">
+              {formatUsd(bankLedgerTotalUsd)}
+            </span>
+            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+              ({bankExpenseCount})
+            </span>
+          </div>
+        </div>
+        <div className="font-mono text-[11px] tabular-nums text-slate-600">
+          Diff (Exp − Bank):{' '}
+          <span
+            className={`font-semibold ${
+              Math.abs(totalDiffUsd) < 0.005
+                ? 'text-slate-700'
+                : totalDiffUsd > 0
+                  ? 'text-teal-700'
+                  : 'text-amber-700'
+            }`}
           >
-            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" horizontal={false} />
-            <XAxis
-              type="number"
-              tick={{ fontSize: 11, fill: '#475569' }}
-              tickFormatter={(v) => `$${Number(v).toLocaleString()}`}
-            />
-            <YAxis
-              type="category"
-              dataKey="category"
-              width={118}
-              tick={{ fontSize: 11, fill: '#0f172a' }}
-            />
-            <Tooltip
-              formatter={(val, name) => [
-                formatUsd(Number(val)),
-                name === 'paidUsd' ? 'Paid' : name === 'pendingUsd' ? 'Pending' : 'Total',
-              ]}
-              contentStyle={{
-                fontSize: '12px',
-                borderRadius: '6px',
-                border: '1px solid #cbd5e1',
-                fontFamily: 'JetBrains Mono, monospace',
-              }}
-            />
-            <Legend wrapperStyle={{ fontSize: '11px' }} />
-            <Bar
-              dataKey="paidUsd"
-              name="Paid"
-              stackId="a"
-              fill="#0f766e"
-              className="cursor-pointer"
-              onClick={(_entry, index) => {
-                const item = topItems[index];
-                if (item?.category) onSelectCategory(item.category);
-              }}
-            />
-            <Bar
-              dataKey="pendingUsd"
-              name="Pending"
-              stackId="a"
-              fill="#d97706"
-              radius={[0, 4, 4, 0]}
-              className="cursor-pointer"
-              onClick={(_entry, index) => {
-                const item = topItems[index];
-                if (item?.category) onSelectCategory(item.category);
-              }}
-            />
-          </BarChart>
-        )}
-      </ResponsiveContainer>
+            {totalDiffPrefix}
+            {formatUsd(totalDiffUsd)}
+          </span>
+        </div>
+      </div>
     </div>
   );
 };

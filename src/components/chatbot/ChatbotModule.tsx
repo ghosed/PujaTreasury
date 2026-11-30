@@ -8,11 +8,11 @@ import {
   Download,
   ExternalLink,
   MessageSquare,
-  PieChart as PieChartIcon,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
+  Table2,
   TrendingUp,
 } from 'lucide-react';
 import {
@@ -106,7 +106,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
 
   // Global dashboard & SQL filters
   const [filters, setFilters] = useState<ChatbotFilters>(DEFAULT_FILTERS);
-  const [categoryChartMode, setCategoryChartMode] = useState<'bar' | 'pie'>('bar');
+  const [categoryChartMode, setCategoryChartMode] = useState<'bar' | 'table'>('bar');
   const [comparisonTab, setComparisonTab] = useState<'ledger' | 'trend'>('ledger');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
@@ -252,18 +252,24 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
     const q = drilldownSearch.trim().toLowerCase();
     return analytics.filteredBankExpenses
       .filter((row) => {
+        if (
+          selectedCategory &&
+          (row.category || 'Uncategorized').toLowerCase() !== selectedCategory.toLowerCase()
+        ) {
+          return false;
+        }
         if (selectedSource && row.source.toLowerCase() !== selectedSource.toLowerCase()) {
           return false;
         }
         if (q) {
           const hay =
-            `${row.uniqueId} ${row.date} ${row.source} ${row.description} ${row.referenceNumber} ${row.targetId}`.toLowerCase();
+            `${row.uniqueId} ${row.date} ${row.source} ${row.category} ${row.description} ${row.referenceNumber} ${row.targetId}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [analytics.filteredBankExpenses, selectedSource, drilldownSearch]);
+  }, [analytics.filteredBankExpenses, selectedCategory, selectedSource, drilldownSearch]);
 
   const handleExportCurrentDashboardCsv = () => {
     if (drilldownTab === 'expenses') {
@@ -299,6 +305,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
         'Unique Transaction ID',
         'Account Tab',
         'Date',
+        'Category',
         'Amount',
         'Source',
         'Description',
@@ -309,6 +316,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
         'Unique Transaction ID': r.uniqueId,
         'Account Tab': r.accountTab,
         Date: r.date,
+        Category: r.category || 'Uncategorized',
         Amount: (r.amountCents / 100).toFixed(2),
         Source: r.source,
         Description: r.description,
@@ -713,15 +721,15 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
             </div>
           </div>
 
-          {/* Category & Sub-Category Breakdown */}
+          {/* Comparative Category Breakdown: Expense Ledger vs Bank Ledger */}
           <div className="rounded-lg border border-slate-200 bg-white p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-sm font-semibold text-slate-900">
-                  Category & Sub-Category Breakdown
+                  Category-Wise Expense Comparison (Expense vs Bank Ledger)
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Click any category bar or slice to inspect Sub-Categories from CatSubcat and filter transactions.
+                  Compares category totals across Expense & Bank Ledgers (blank categories grouped under "Uncategorized"). Click any category to inspect.
                 </p>
               </div>
               <div className="inline-flex rounded-md bg-slate-100 p-0.5">
@@ -739,15 +747,15 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCategoryChartMode('pie')}
+                  onClick={() => setCategoryChartMode('table')}
                   className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                    categoryChartMode === 'pie'
+                    categoryChartMode === 'table'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <PieChartIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                  Pie Chart
+                  <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Table View
                 </button>
               </div>
             </div>
@@ -760,25 +768,43 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                   items={analytics.categoryBreakdown}
                   chartMode={categoryChartMode}
                   selectedCategory={selectedCategory}
+                  expenseLedgerTotalUsd={analytics.kpis.expenseTotalUsd}
+                  bankLedgerTotalUsd={analytics.kpis.bankExpenseTotalUsd}
+                  expenseCount={analytics.kpis.expenseCount}
+                  bankExpenseCount={analytics.kpis.bankExpenseCount}
                   onSelectCategory={(cat) => {
-                    setSelectedCategory((prev) => (prev === cat ? null : cat));
-                    setDrilldownTab('expenses');
+                    const nextSelected = selectedCategory === cat ? null : cat;
+                    setSelectedCategory(nextSelected);
+                    if (nextSelected) {
+                      const matched = analytics.categoryBreakdown.find(
+                        (c) => c.category.toLowerCase() === nextSelected.toLowerCase()
+                      );
+                      if (matched && matched.count === 0 && matched.bankCount > 0) {
+                        setDrilldownTab('bank');
+                      } else {
+                        setDrilldownTab('expenses');
+                      }
+                    }
                   }}
                 />
               )}
             </div>
 
-            {/* Sub-Category Drill-Down when Category selected */}
+            {/* Category & Sub-Category Drill-Down when Category selected */}
             {selectedCategoryDetail && (
               <div className="mt-4 border-t border-slate-200 pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs text-slate-700">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-700">
                     <span className="font-semibold text-slate-900">
                       {selectedCategoryDetail.category}
                     </span>
-                    <span className="mx-1.5 text-slate-400">·</span>
-                    <span className="font-mono tabular-nums">
-                      {formatUsd(selectedCategoryDetail.totalUsd)} ({selectedCategoryDetail.count} items)
+                    <span className="text-slate-400">·</span>
+                    <span className="font-mono tabular-nums text-teal-800">
+                      Expense: {formatUsd(selectedCategoryDetail.totalUsd)} ({selectedCategoryDetail.count})
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-mono tabular-nums text-slate-800">
+                      Bank: {formatUsd(selectedCategoryDetail.bankTotalUsd)} ({selectedCategoryDetail.bankCount})
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -786,7 +812,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                       type="button"
                       onClick={() =>
                         void submitPrompt(
-                          `Show detailed Sub-Category breakdown and unlinked items for Category "${selectedCategoryDetail.category}"`
+                          `Compare Expense Ledger vs Bank Ledger and show unlinked items for Category "${selectedCategoryDetail.category}"`
                         )
                       }
                       className="rounded border border-teal-700 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800 hover:bg-teal-100 whitespace-nowrap"
@@ -803,42 +829,48 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                   </div>
                 </div>
 
-                <div className="mt-3 overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-slate-500">
-                        <th className="py-1.5 font-medium">Sub-Category</th>
-                        <th className="py-1.5 text-right font-medium">Items</th>
-                        <th className="py-1.5 text-right font-medium">Paid</th>
-                        <th className="py-1.5 text-right font-medium">Pending</th>
-                        <th className="py-1.5 text-right font-medium">Unlinked</th>
-                        <th className="py-1.5 text-right font-medium">Total</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {selectedCategoryDetail.subCategories.map((sub) => (
-                        <tr key={sub.subCategory}>
-                          <td className="py-2 font-medium text-slate-800">{sub.subCategory}</td>
-                          <td className="py-2 text-right font-mono tabular-nums text-slate-600">
-                            {sub.count}
-                          </td>
-                          <td className="py-2 text-right font-mono tabular-nums text-teal-700">
-                            {formatUsd(sub.paidUsd)}
-                          </td>
-                          <td className="py-2 text-right font-mono tabular-nums text-amber-700">
-                            {formatUsd(sub.pendingUsd)}
-                          </td>
-                          <td className="py-2 text-right font-mono tabular-nums text-slate-600">
-                            {formatUsd(sub.unlinkedUsd)}
-                          </td>
-                          <td className="py-2 text-right font-mono font-medium tabular-nums text-slate-900">
-                            {formatUsd(sub.totalUsd)}
-                          </td>
+                {selectedCategoryDetail.subCategories.length === 0 ? (
+                  <p className="mt-2.5 text-xs text-slate-500">
+                    No Expense Ledger entries exist in "{selectedCategoryDetail.category}" under active filters. View matching Bank Expense Rows below.
+                  </p>
+                ) : (
+                  <div className="mt-3 overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-slate-500">
+                          <th className="py-1.5 font-medium">Sub-Category (Expense Ledger)</th>
+                          <th className="py-1.5 text-right font-medium">Items</th>
+                          <th className="py-1.5 text-right font-medium">Paid</th>
+                          <th className="py-1.5 text-right font-medium">Pending</th>
+                          <th className="py-1.5 text-right font-medium">Unlinked</th>
+                          <th className="py-1.5 text-right font-medium">Total</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {selectedCategoryDetail.subCategories.map((sub) => (
+                          <tr key={sub.subCategory}>
+                            <td className="py-2 font-medium text-slate-800">{sub.subCategory}</td>
+                            <td className="py-2 text-right font-mono tabular-nums text-slate-600">
+                              {sub.count}
+                            </td>
+                            <td className="py-2 text-right font-mono tabular-nums text-teal-700">
+                              {formatUsd(sub.paidUsd)}
+                            </td>
+                            <td className="py-2 text-right font-mono tabular-nums text-amber-700">
+                              {formatUsd(sub.pendingUsd)}
+                            </td>
+                            <td className="py-2 text-right font-mono tabular-nums text-slate-600">
+                              {formatUsd(sub.unlinkedUsd)}
+                            </td>
+                            <td className="py-2 text-right font-mono font-medium tabular-nums text-slate-900">
+                              {formatUsd(sub.totalUsd)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1030,7 +1062,8 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                     }}
                     className="text-xs text-teal-700 hover:underline whitespace-nowrap"
                   >
-                    Filter: {selectedCategory || selectedSource} (Clear)
+                    Filter:{' '}
+                    {[selectedCategory, selectedSource].filter(Boolean).join(' · ')} (Clear)
                   </button>
                 )}
               </div>
@@ -1111,6 +1144,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                     <tr className="border-b border-slate-200">
                       <th className="px-4 py-2 font-medium">Tab</th>
                       <th className="px-3 py-2 font-medium">Date</th>
+                      <th className="px-3 py-2 font-medium">Category</th>
                       <th className="px-3 py-2 font-medium">Source</th>
                       <th className="px-3 py-2 font-medium">Description</th>
                       <th className="px-3 py-2 font-medium">Target ID</th>
@@ -1126,10 +1160,13 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                         <td className="px-3 py-2 font-mono tabular-nums text-slate-600 whitespace-nowrap">
                           {row.date}
                         </td>
+                        <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
+                          {row.category || 'Uncategorized'}
+                        </td>
                         <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">
                           {row.source}
                         </td>
-                        <td className="max-w-[240px] truncate px-3 py-2 text-slate-600">
+                        <td className="max-w-[220px] truncate px-3 py-2 text-slate-600">
                           {row.description}
                         </td>
                         <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">

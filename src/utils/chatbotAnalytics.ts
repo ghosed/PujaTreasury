@@ -99,14 +99,18 @@ export function buildLedgerSnapshot(
       source: tx.source.trim() || 'Other',
       targetId,
       isRecon: tx.isRecon === 'Yes' ? 'Yes' : 'No',
-      category: (tx.category ?? '').trim(),
+      category: (tx.category ?? '').trim() || 'Uncategorized',
       isLinked: targetId !== '',
     };
   };
 
   const bankRows: SnapshotBankRow[] = [
-    ...bankPujaTransactions.map((tx) => toBankRow(tx, 'Puja')),
-    ...bankRegularTransactions.map((tx) => toBankRow(tx, 'Regular')),
+    ...bankPujaTransactions
+      .filter((tx) => tx.reviewStatus !== 'discarded')
+      .map((tx) => toBankRow(tx, 'Puja')),
+    ...bankRegularTransactions
+      .filter((tx) => tx.reviewStatus !== 'discarded')
+      .map((tx) => toBankRow(tx, 'Regular')),
   ];
 
   const catSubcats: SnapshotCatSubcatRow[] = [];
@@ -235,7 +239,7 @@ export function computeDashboardAnalytics(
     }
   }
 
-  // Category & Sub-Category breakdown
+  // Comparative Category & Sub-Category breakdown (Expense Ledger + Bank Ledger)
   interface SubAccum {
     subCategory: string;
     count: number;
@@ -253,27 +257,65 @@ export function computeDashboardAnalytics(
     pendingCents: number;
     unlinkedCount: number;
     unlinkedCents: number;
+    bankCount: number;
+    bankTotalCents: number;
+    bankLinkedCount: number;
+    bankLinkedCents: number;
+    bankUnlinkedCount: number;
+    bankUnlinkedCents: number;
     subMap: Map<string, SubAccum>;
   }
 
+  const canonicalCategoryByLower = new Map<string, string>();
+  for (const cat of snapshot.categories) {
+    const trimmed = cat.trim();
+    if (trimmed && !canonicalCategoryByLower.has(trimmed.toLowerCase())) {
+      canonicalCategoryByLower.set(trimmed.toLowerCase(), trimmed);
+    }
+  }
+  canonicalCategoryByLower.set('uncategorized', 'Uncategorized');
+
+  const resolveCategoryBucket = (rawCategory: string): { key: string; label: string } => {
+    const trimmed = rawCategory.trim();
+    if (!trimmed) {
+      return { key: 'uncategorized', label: 'Uncategorized' };
+    }
+    const key = trimmed.toLowerCase();
+    return {
+      key,
+      label: canonicalCategoryByLower.get(key) ?? trimmed,
+    };
+  };
+
   const catMap = new Map<string, CatAccum>();
-  for (const exp of filteredExpenses) {
-    const cat = exp.category || 'Uncategorized';
-    const sub = exp.subCategory || 'Unspecified';
-    let entry = catMap.get(cat);
+  const ensureCatEntry = (rawCategory: string): CatAccum => {
+    const { key, label } = resolveCategoryBucket(rawCategory);
+    let entry = catMap.get(key);
     if (!entry) {
       entry = {
-        category: cat,
+        category: label,
         count: 0,
         totalCents: 0,
         paidCents: 0,
         pendingCents: 0,
         unlinkedCount: 0,
         unlinkedCents: 0,
+        bankCount: 0,
+        bankTotalCents: 0,
+        bankLinkedCount: 0,
+        bankLinkedCents: 0,
+        bankUnlinkedCount: 0,
+        bankUnlinkedCents: 0,
         subMap: new Map<string, SubAccum>(),
       };
-      catMap.set(cat, entry);
+      catMap.set(key, entry);
     }
+    return entry;
+  };
+
+  for (const exp of filteredExpenses) {
+    const entry = ensureCatEntry(exp.category);
+    const sub = exp.subCategory.trim() || 'Unspecified';
 
     entry.count++;
     entry.totalCents += exp.amountCents;
@@ -307,33 +349,67 @@ export function computeDashboardAnalytics(
     }
   }
 
+  for (const bank of filteredBankExpenses) {
+    const entry = ensureCatEntry(bank.category);
+    entry.bankCount++;
+    entry.bankTotalCents += bank.absAmountCents;
+    if (bank.isLinked) {
+      entry.bankLinkedCount++;
+      entry.bankLinkedCents += bank.absAmountCents;
+    } else {
+      entry.bankUnlinkedCount++;
+      entry.bankUnlinkedCents += bank.absAmountCents;
+    }
+  }
+
   const categoryBreakdown: CategoryBreakdownItem[] = Array.from(catMap.values())
-    .map((c) => ({
-      category: c.category,
-      count: c.count,
-      totalCents: c.totalCents,
-      totalUsd: centsToUsd(c.totalCents),
-      paidCents: c.paidCents,
-      paidUsd: centsToUsd(c.paidCents),
-      pendingCents: c.pendingCents,
-      pendingUsd: centsToUsd(c.pendingCents),
-      unlinkedCount: c.unlinkedCount,
-      unlinkedCents: c.unlinkedCents,
-      unlinkedUsd: centsToUsd(c.unlinkedCents),
-      subCategories: Array.from(c.subMap.values())
-        .map((s) => ({
-          subCategory: s.subCategory,
-          count: s.count,
-          totalCents: s.totalCents,
-          totalUsd: centsToUsd(s.totalCents),
-          paidUsd: centsToUsd(s.paidCents),
-          pendingUsd: centsToUsd(s.pendingCents),
-          unlinkedCount: s.unlinkedCount,
-          unlinkedUsd: centsToUsd(s.unlinkedCents),
-        }))
-        .sort((a, b) => b.totalCents - a.totalCents),
-    }))
-    .sort((a, b) => b.totalCents - a.totalCents);
+    .map((c) => {
+      const varianceCents = c.totalCents - c.bankTotalCents;
+      return {
+        category: c.category,
+        count: c.count,
+        totalCents: c.totalCents,
+        totalUsd: centsToUsd(c.totalCents),
+        paidCents: c.paidCents,
+        paidUsd: centsToUsd(c.paidCents),
+        pendingCents: c.pendingCents,
+        pendingUsd: centsToUsd(c.pendingCents),
+        unlinkedCount: c.unlinkedCount,
+        unlinkedCents: c.unlinkedCents,
+        unlinkedUsd: centsToUsd(c.unlinkedCents),
+        bankCount: c.bankCount,
+        bankTotalCents: c.bankTotalCents,
+        bankTotalUsd: centsToUsd(c.bankTotalCents),
+        bankLinkedCount: c.bankLinkedCount,
+        bankLinkedCents: c.bankLinkedCents,
+        bankLinkedUsd: centsToUsd(c.bankLinkedCents),
+        bankUnlinkedCount: c.bankUnlinkedCount,
+        bankUnlinkedCents: c.bankUnlinkedCents,
+        bankUnlinkedUsd: centsToUsd(c.bankUnlinkedCents),
+        varianceCents,
+        varianceUsd: centsToUsd(varianceCents),
+        subCategories: Array.from(c.subMap.values())
+          .map((s) => ({
+            subCategory: s.subCategory,
+            count: s.count,
+            totalCents: s.totalCents,
+            totalUsd: centsToUsd(s.totalCents),
+            paidUsd: centsToUsd(s.paidCents),
+            pendingUsd: centsToUsd(s.pendingCents),
+            unlinkedCount: s.unlinkedCount,
+            unlinkedUsd: centsToUsd(s.unlinkedCents),
+          }))
+          .sort((a, b) => b.totalCents - a.totalCents),
+      };
+    })
+    .sort((a, b) => {
+      const maxDiff =
+        Math.max(b.totalCents, b.bankTotalCents) - Math.max(a.totalCents, a.bankTotalCents);
+      if (maxDiff !== 0) return maxDiff;
+      const sumDiff = b.totalCents + b.bankTotalCents - (a.totalCents + a.bankTotalCents);
+      if (sumDiff !== 0) return sumDiff;
+      return a.category.localeCompare(b.category);
+    });
 
   // Source breakdown (Bank Expenses)
   const sourceMap = new Map<

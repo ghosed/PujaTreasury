@@ -129,7 +129,7 @@ Available SQLite tables (strictly read-only):
    - source TEXT (e.g. 'Zelle', 'Check', 'Amazon', 'Home Depot', 'CARD9130', 'Deposit', 'Stripe', 'Other', etc.)
    - target_id TEXT (linked Exp_ID when reconciled; empty string '' when unlinked)
    - is_recon TEXT ('Yes' or 'No')
-   - category TEXT (Expense category copied from Expense_Ledger or manually selected; empty string '' when unset)
+   - category TEXT (Expense category copied from Expense_Ledger or manually selected; 'Uncategorized' when unset)
    - is_linked INTEGER (1 if linked to Expense Ledger, 0 if unlinked)
 
 3. cat_subcat (mapping from CatSubcat tab)

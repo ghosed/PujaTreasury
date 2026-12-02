@@ -106,13 +106,16 @@ export function detectExpenseCsvMapping(headers: string[]): {
     notesCol,
   };
 
+  const requiredCols = [
+    dateCol,
+    amountCol,
+    categoryCol,
+    descriptionCol,
+    statusCol,
+    requestTypeCol,
+  ];
   const isComplete =
-    Boolean(dateCol) &&
-    Boolean(amountCol) &&
-    Boolean(categoryCol) &&
-    Boolean(descriptionCol) &&
-    Boolean(statusCol) &&
-    Boolean(requestTypeCol);
+    requiredCols.every(Boolean) && new Set(requiredCols).size === requiredCols.length;
 
   return {
     mapping,

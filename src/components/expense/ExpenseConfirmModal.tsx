@@ -137,8 +137,18 @@ export const ExpenseConfirmModal: React.FC<ExpenseConfirmModalProps> = ({
                     aria-hidden="true"
                   />
                   <span>
-                    All eligible expense rows from your CSV already exist in{' '}
-                    <strong>{meta.ledgerTabName}</strong>. No duplicate rows will be added.
+                    {action.duplicateCount > 0 ? (
+                      <>
+                        All eligible expense rows from your CSV already exist in{' '}
+                        <strong>{meta.ledgerTabName}</strong>. No duplicate rows will be added.
+                      </>
+                    ) : (
+                      <>
+                        No eligible expense rows were found to append. Verify that your CSV
+                        columns are mapped and rows have Request Type <strong>Actual</strong> with
+                        Status <strong>Paid</strong> or <strong>Accepted</strong>.
+                      </>
+                    )}
                   </span>
                 </div>
               ) : (

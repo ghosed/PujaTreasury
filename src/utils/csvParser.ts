@@ -6,51 +6,74 @@ export interface ParsedCsvResult {
   skippedPreambleLines: number;
 }
 
-function detectDelimiter(sampleLines: string[]): string {
+function parseSampleRecords(
+  cleanText: string,
+  delimiter: string,
+  maxRecords = 25
+): string[][] {
+  const records: string[][] = [];
+  let currentRow: string[] = [];
+  let currentField = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < cleanText.length; i++) {
+    const ch = cleanText[i];
+    const next = cleanText[i + 1];
+
+    if (ch === '"') {
+      if (inQuotes && next === '"') {
+        currentField += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      currentRow.push(currentField.trim());
+      currentField = '';
+    } else if ((ch === '\r' || ch === '\n') && !inQuotes) {
+      if (ch === '\r' && next === '\n') {
+        i++;
+      }
+      currentRow.push(currentField.trim());
+      if (currentRow.some((cell) => cell.length > 0)) {
+        records.push(currentRow);
+        if (records.length >= maxRecords) {
+          return records;
+        }
+      }
+      currentRow = [];
+      currentField = '';
+    } else {
+      currentField += ch;
+    }
+  }
+
+  currentRow.push(currentField.trim());
+  if (currentRow.some((cell) => cell.length > 0)) {
+    records.push(currentRow);
+  }
+  return records;
+}
+
+function detectDelimiter(cleanText: string): string {
   const candidates = [',', '\t', ';'];
   let best = ',';
   let bestScore = -1;
 
   for (const delim of candidates) {
-    const counts = sampleLines
-      .filter((l) => l.trim().length > 0)
-      .slice(0, 10)
-      .map((l) => splitCsvLine(l, delim).length);
-    if (counts.length === 0) continue;
+    const sampleRecords = parseSampleRecords(cleanText, delim, 25);
+    if (sampleRecords.length === 0) continue;
+    const counts = sampleRecords.map((r) => r.length);
     const maxCols = Math.max(...counts);
     const consistent = counts.filter((c) => c === maxCols && c > 1).length;
-    const score = maxCols > 1 ? consistent * 10 + maxCols : 0;
+    const multiColRows = counts.filter((c) => c > 1).length;
+    const score = maxCols > 1 ? consistent * 10 + multiColRows * 2 + maxCols : 0;
     if (score > bestScore) {
       bestScore = score;
       best = delim;
     }
   }
   return best;
-}
-
-function splitCsvLine(line: string, delimiter: string): string[] {
-  const fields: string[] = [];
-  let current = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-    if (char === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === delimiter && !inQuotes) {
-      fields.push(current.trim());
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  fields.push(current.trim());
-  return fields;
 }
 
 function parseRawRecords(text: string, delimiter: string): string[][] {
@@ -110,8 +133,8 @@ function looksLikeHeaderRow(cells: string[]): boolean {
 }
 
 export function parseCsvText(text: string): ParsedCsvResult {
-  const sampleLines = text.replace(/^\uFEFF/, '').split(/\r?\n/).slice(0, 20);
-  const delimiter = detectDelimiter(sampleLines);
+  const cleanText = text.replace(/^\uFEFF/, '');
+  const delimiter = detectDelimiter(cleanText);
   const records = parseRawRecords(text, delimiter);
 
   if (records.length === 0) {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { parseCsvText } from '../src/utils/csvParser.ts';
 import {
+  detectExpenseCsvMapping,
   extractExpenseVendorNotes,
   findExpenseNotesBackfillUpdates,
 } from '../src/utils/expenseProcessor.ts';
@@ -100,4 +102,25 @@ test('findExpenseNotesBackfillUpdates only populates blank Notes on saved sheet 
       notes: 'Home Depot',
     },
   ]);
+});
+
+test('parseCsvText handles multi-line quoted descriptions containing semicolons without misdetecting delimiter', () => {
+  const csv = [
+    'ID,Date,Puja Event,Category,Sub Category,Description,Amount ($),Request Type,Status',
+    '1796079771,11/30/2026,Kali,Treasury,Seed Money,"[Already Paid]\nSeed Money for Onsite Sales; Cash eWithdrawal in Branch",1900,Actual,Paid',
+    '1796079766,11/30/2026,Durga,Treasury,Seed Money,"[Already Paid]\nSeed Money for Onsite Sales; Branch Visit",2075,Actual,Paid',
+    '1796079760,11/30/2026,Durga,Treasury,Seed Money,"[Already Paid]\nSeed Money for Onsite Sales; Branch Visit 2",1250,Actual,Paid',
+  ].join('\n');
+
+  const parsed = parseCsvText(csv);
+  assert.equal(parsed.headers.length, 9);
+  assert.equal(parsed.rows.length, 3);
+  assert.equal(parsed.rows[0].ID, '1796079771');
+  assert.equal(parsed.rows[0]['Request Type'], 'Actual');
+  assert.equal(parsed.rows[0].Status, 'Paid');
+
+  const detected = detectExpenseCsvMapping(parsed.headers);
+  assert.equal(detected.status, 'auto');
+  assert.equal(detected.mapping.expIdCol, 'ID');
+  assert.equal(detected.mapping.requestTypeCol, 'Request Type');
 });

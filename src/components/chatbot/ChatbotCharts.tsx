@@ -232,16 +232,16 @@ export const CategoryBreakdownChart: React.FC<{
     );
   }
 
-  const chartHeight = Math.max(265, items.length * 42 + 48);
+  const chartHeight = Math.max(265, items.length * 40 + 56);
   const totalDiffUsd = expenseLedgerTotalUsd - bankLedgerTotalUsd;
   const totalDiffPrefix = totalDiffUsd > 0 ? '+' : '';
 
   return (
     <div className="space-y-3">
       {chartMode === 'table' ? (
-        <div className="max-h-[380px] overflow-auto rounded-md border border-slate-200">
+        <div className="overflow-x-auto rounded-md border border-slate-200">
           <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600">
+            <thead className="bg-slate-50 text-slate-600">
               <tr className="border-b border-slate-200">
                 <th className="px-3 py-2 font-medium">Category</th>
                 <th className="px-3 py-2 text-right font-medium">Expense Ledger</th>
@@ -293,7 +293,7 @@ export const CategoryBreakdownChart: React.FC<{
                 );
               })}
             </tbody>
-            <tfoot className="sticky bottom-0 border-t border-slate-200 bg-slate-50 font-semibold text-slate-900">
+            <tfoot className="border-t border-slate-200 bg-slate-50 font-semibold text-slate-900">
               <tr>
                 <td className="px-3 py-2">Total ({items.length} categories)</td>
                 <td className="px-3 py-2 text-right font-mono tabular-nums text-teal-800">
@@ -325,9 +325,8 @@ export const CategoryBreakdownChart: React.FC<{
           </table>
         </div>
       ) : (
-        <div className="max-h-[460px] overflow-y-auto pr-1">
-          <div style={{ height: `${chartHeight}px` }} className="w-full">
-            <ResponsiveContainer width="100%" height="100%">
+        <div style={{ height: `${chartHeight}px` }} className="w-full">
+          <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={items}
                 layout="vertical"
@@ -403,7 +402,6 @@ export const CategoryBreakdownChart: React.FC<{
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
-          </div>
         </div>
       )}
 

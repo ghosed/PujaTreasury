@@ -1,38 +1,32 @@
 import {
   type Content,
   type FunctionDeclaration,
-  GoogleGenAI,
   type Part,
-  ThinkingLevel,
   Type,
 } from '@google/genai';
 import type {
   ChatApiRequest,
   ChatApiResponse,
+  ChatTurnHistoryItem,
   ChatTableData,
   DynamicChartSpec,
   SqlQueryAudit,
 } from '../src/types/chatbot.ts';
+import {
+  FALLBACK_CHAT_MODEL,
+  formatGeminiError,
+  generateContentWithRetryAndFallback,
+  getGeminiClient,
+  getThinkingLevelForModel,
+  PRIMARY_CHAT_MODEL,
+} from './geminiClient.ts';
 import { runReadOnlySqlOnSnapshot, SQL_SCHEMA_DESCRIPTION } from './sqlEngine.ts';
 
-const DEFAULT_MODEL = 'gemini-4-hydrogen';
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error(
-      'GEMINI_API_KEY is not configured on the server. Check Settings > Secrets.'
-    );
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
+const MAX_HISTORY_MESSAGES = 6;
+const MAX_HISTORY_CHARS = 1200;
+const MAX_ROWS_FOR_MODEL = 35;
+const MAX_CELL_CHARS_FOR_MODEL = 160;
+const MAX_TOOL_TURNS = 4;
 
 const runSqlQueryTool: FunctionDeclaration = {
   name: 'run_sql_query',
@@ -58,7 +52,7 @@ const runSqlQueryTool: FunctionDeclaration = {
 const setVisualOutputTool: FunctionDeclaration = {
   name: 'set_visual_output',
   description:
-    'Optional UI tool to attach an interactive chart (bar, pie, or line), a structured exportable table, and 2-3 follow-up prompts grounded in the SQL query outputs.',
+    'Optional UI tool to attach an interactive chart (bar, pie, or line) and/or 2-3 follow-up prompts grounded in the SQL query outputs. Only call this when a chart is helpful or follow-up prompts are needed; do NOT duplicate large SQL tables here because run_sql_query already attaches the full exportable table automatically.',
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -98,7 +92,7 @@ const setVisualOutputTool: FunctionDeclaration = {
       tableColumns: {
         type: Type.ARRAY,
         items: { type: Type.STRING },
-        description: 'Ordered column names for an inline exportable table.',
+        description: 'Optional ordered column names if customizing a small summary table.',
       },
       currencyColumns: {
         type: Type.ARRAY,
@@ -107,7 +101,7 @@ const setVisualOutputTool: FunctionDeclaration = {
       },
       tableRowsJson: {
         type: Type.STRING,
-        description: 'JSON array string of row objects matching tableColumns.',
+        description: 'Optional JSON array string of row objects matching tableColumns.',
       },
       followUpPrompts: {
         type: Type.ARRAY,
@@ -142,11 +136,50 @@ Active Dashboard Filters (apply these by default in your SQL WHERE clauses UNLES
 
 Rules:
 1. ALWAYS call \`run_sql_query\` before answering any question about counts, totals, categories, sub-categories, bank sources, reconciliation gaps, or specific transactions.
-2. ALWAYS aggregate monetary sums on \`amount_cents\` (or \`abs_amount_cents\` on bank_ledger) and format USD via \`ROUND(SUM(amount_cents) / 100.0, 2)\` in SQL so numbers are penny-exact.
-3. For Bank Expenses vs Bank Income, always check \`transaction_type = 'Expense'\` vs \`transaction_type = 'Income'\` on \`bank_ledger\`.
-4. If a SQL query returns an error, read the error message, fix your SQL syntax or column name, and call \`run_sql_query\` again.
-5. Whenever the user asks for a chart (bar chart, pie chart, trend line) OR your query returns a multi-row breakdown/list that benefits from visualization or CSV export, call \`set_visual_output\` with the exact values returned by \`run_sql_query\` plus 2–3 helpful follow-up prompts.
-6. Keep your final text response concise, factual, and formatted in clean Markdown with exact USD amounts ($X,XXX.XX). Never fabricate columns or numbers not observed in tool results.`;
+2. Batch multiple independent \`run_sql_query\` calls together in the SAME turn whenever you need to compare tables (for example, querying \`expense_ledger\` and \`bank_ledger\` in parallel, or using CTEs/UNION in one SQL query) to minimize round-trips.
+3. ALWAYS aggregate monetary sums on \`amount_cents\` (or \`abs_amount_cents\` on bank_ledger) and format USD via \`ROUND(SUM(amount_cents) / 100.0, 2)\` in SQL so numbers are penny-exact. Prefer focused \`GROUP BY\` or \`WHERE is_linked = 0\` queries over broad unaggregated table dumps.
+4. For Bank Expenses vs Bank Income, always check \`transaction_type = 'Expense'\` vs \`transaction_type = 'Income'\` on \`bank_ledger\`.
+5. If a SQL query returns an error, read the error message, fix your SQL syntax or column name, and call \`run_sql_query\` again.
+6. The UI automatically displays and exports the full result table from your last successful \`run_sql_query\`. Only call \`set_visual_output\` when the user requests a chart (\`bar\`, \`pie\`, or \`line\`) or a visual chart clearly improves comprehension—and omit \`tableRowsJson\` when \`run_sql_query\` already returned the needed table.
+7. Keep your final text response concise, factual, and formatted in clean Markdown with exact USD amounts ($X,XXX.XX). Never fabricate columns or numbers not observed in tool results.`;
+}
+
+export function compactHistoryMessages(
+  history: ChatTurnHistoryItem[] | undefined,
+  maxMessages = MAX_HISTORY_MESSAGES,
+  maxChars = MAX_HISTORY_CHARS
+): Array<{ role: 'user' | 'model'; text: string }> {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  const nonEmpty = history.filter((item) => Boolean(item?.text?.trim()));
+  return nonEmpty.slice(-maxMessages).map((item) => {
+    const trimmed = item.text.trim();
+    const text =
+      trimmed.length > maxChars
+        ? `${trimmed.slice(0, maxChars)}… [truncated]`
+        : trimmed;
+    return {
+      role: item.role === 'assistant' ? 'model' : 'user',
+      text,
+    };
+  });
+}
+
+export function compactRowsForModel(
+  rows: Array<Record<string, string | number>>,
+  maxRows = MAX_ROWS_FOR_MODEL,
+  maxCellChars = MAX_CELL_CHARS_FOR_MODEL
+): Array<Record<string, string | number>> {
+  return rows.slice(0, maxRows).map((row) => {
+    const compacted: Record<string, string | number> = {};
+    for (const [key, val] of Object.entries(row)) {
+      if (typeof val === 'string' && val.length > maxCellChars) {
+        compacted[key] = `${val.slice(0, maxCellChars)}…`;
+      } else {
+        compacted[key] = val;
+      }
+    }
+    return compacted;
+  });
 }
 
 function safeParseJsonArray(raw: unknown): Array<Record<string, string | number>> | null {
@@ -166,72 +199,33 @@ function inferCurrencyColumns(columns: string[]): string[] {
   return columns.filter((col) => {
     const lower = col.toLowerCase();
     return (
-      lower.includes('usd') ||
-      lower.includes('amount') ||
-      lower.includes('total') ||
-      lower.includes('paid') ||
-      lower.includes('pending') ||
-      lower.includes('unlinked') ||
-      lower.includes('linked') ||
-      lower.includes('balance') ||
-      lower.includes('spend') ||
-      lower.includes('income') ||
-      lower.includes('expense')
-    ) && !lower.includes('cents') && !lower.includes('count') && !lower.includes('pct');
+      (lower.includes('usd') ||
+        lower.includes('amount') ||
+        lower.includes('total') ||
+        lower.includes('paid') ||
+        lower.includes('pending') ||
+        lower.includes('unlinked') ||
+        lower.includes('linked') ||
+        lower.includes('balance') ||
+        lower.includes('spend') ||
+        lower.includes('income') ||
+        lower.includes('expense')) &&
+      !lower.includes('cents') &&
+      !lower.includes('count') &&
+      !lower.includes('pct')
+    );
   });
-}
-
-function formatGeminiError(err: unknown): { status: number; message: string } {
-  const rawMessage = err instanceof Error ? err.message : String(err);
-  if (rawMessage.includes('403') || rawMessage.includes('PERMISSION_DENIED')) {
-    return {
-      status: 403,
-      message: 'Gemini API permission denied. Please verify GEMINI_API_KEY in Settings > Secrets.',
-    };
-  }
-  if (rawMessage.includes('API_KEY_INVALID') || rawMessage.toLowerCase().includes('api key not valid')) {
-    return {
-      status: 400,
-      message: 'Gemini API key is invalid. Check Settings > Secrets.',
-    };
-  }
-  if (rawMessage.includes('400') || rawMessage.includes('INVALID_ARGUMENT')) {
-    return {
-      status: 400,
-      message: `Gemini API rejected the request: ${rawMessage}`,
-    };
-  }
-  if (rawMessage.includes('429') || rawMessage.includes('RESOURCE_EXHAUSTED')) {
-    return {
-      status: 429,
-      message: 'Gemini API rate limit reached. Please wait a moment and try again.',
-    };
-  }
-  if (rawMessage.includes('404') || rawMessage.includes('NOT_FOUND')) {
-    return {
-      status: 404,
-      message: 'Configured Gemini model was not found. Please check server model configuration.',
-    };
-  }
-  return {
-    status: 500,
-    message: rawMessage || 'Unexpected error communicating with Gemini.',
-  };
 }
 
 export async function handleChatRequest(req: ChatApiRequest): Promise<ChatApiResponse> {
   const ai = getGeminiClient();
   const systemInstruction = buildSystemInstruction(req);
 
-  const contents: Content[] = [];
-  const recentHistory = (req.history ?? []).slice(-10);
-  for (const item of recentHistory) {
-    if (!item.text?.trim()) continue;
-    contents.push({
-      role: item.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: item.text }],
-    });
-  }
+  const contents: Content[] = compactHistoryMessages(req.history).map((item) => ({
+    role: item.role,
+    parts: [{ text: item.text }],
+  }));
+
   contents.push({
     role: 'user',
     parts: [{ text: req.message }],
@@ -243,19 +237,29 @@ export async function handleChatRequest(req: ChatApiRequest): Promise<ChatApiRes
   let explicitTableData: ChatTableData | null = null;
   let followUpPrompts: string[] = [];
 
-  const MAX_TOOL_TURNS = 6;
+  let activeModel = PRIMARY_CHAT_MODEL;
   let finalAnswer = '';
 
+  const getModelCandidates = (): string[] =>
+    activeModel === PRIMARY_CHAT_MODEL
+      ? [PRIMARY_CHAT_MODEL, FALLBACK_CHAT_MODEL]
+      : [activeModel];
+
   for (let step = 0; step < MAX_TOOL_TURNS; step++) {
-    const response = await ai.models.generateContent({
-      model: DEFAULT_MODEL,
-      contents,
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-        tools: [{ functionDeclarations: [runSqlQueryTool, setVisualOutputTool] }],
-      },
+    const { response, modelUsed } = await generateContentWithRetryAndFallback({
+      generateFn: (params) => ai.models.generateContent(params),
+      models: getModelCandidates(),
+      buildRequest: (model) => ({
+        model,
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: getThinkingLevelForModel(model) },
+          tools: [{ functionDeclarations: [runSqlQueryTool, setVisualOutputTool] }],
+        },
+      }),
     });
+    activeModel = modelUsed;
 
     const candidateContent = response.candidates?.[0]?.content;
     const functionCalls = response.functionCalls;
@@ -288,18 +292,24 @@ export async function handleChatRequest(req: ChatApiRequest): Promise<ChatApiRes
           };
         }
 
+        const modelRows = compactRowsForModel(result.rows);
         const responsePayload = result.audit.error
           ? {
               ok: false,
               error: result.audit.error,
-              schemaHint: SQL_SCHEMA_DESCRIPTION,
             }
           : {
               ok: true,
               columns: result.columns,
               totalRowCount: result.totalRowCount,
-              truncated: result.truncated,
-              rows: result.rows,
+              rowsReturnedToModel: modelRows.length,
+              truncatedForModel: result.totalRowCount > modelRows.length,
+              rows: modelRows,
+              ...(result.totalRowCount > modelRows.length
+                ? {
+                    note: 'The UI table already displays up to 200 full rows for the user. Use SQL SUM/COUNT/GROUP BY if you need exact totals across all rows.',
+                  }
+                : {}),
             };
 
         functionResponseParts.push({
@@ -380,13 +390,17 @@ export async function handleChatRequest(req: ChatApiRequest): Promise<ChatApiRes
   }
 
   if (!finalAnswer) {
-    const fallbackResp = await ai.models.generateContent({
-      model: DEFAULT_MODEL,
-      contents,
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
+    const { response: fallbackResp } = await generateContentWithRetryAndFallback({
+      generateFn: (params) => ai.models.generateContent(params),
+      models: getModelCandidates(),
+      buildRequest: (model) => ({
+        model,
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: getThinkingLevelForModel(model) },
+        },
+      }),
     });
     finalAnswer = (fallbackResp.text ?? 'Query completed.').trim();
   }

@@ -13,6 +13,7 @@ import {
   LinkedBankFieldPatch,
   LinkedExpenseFieldPatch,
 } from './reconciler';
+import { UNCATEGORIZED_CATEGORY_LABEL } from './statementProcessor';
 
 export const RECON_PENNY_TOLERANCE_CENTS = 1;
 export const MULTIPLE_CATEGORY_LABEL = 'Multiple';
@@ -632,7 +633,8 @@ export function computeDerivedLedgerSyncPatches(
         changed = true;
       }
       if ((entry.tx.category ?? '').trim() === MULTIPLE_CATEGORY_LABEL) {
-        patch.category = '';
+        patch.category =
+          entry.tx.transactionType === 'Expense' ? UNCATEGORIZED_CATEGORY_LABEL : '';
         changed = true;
       }
     }

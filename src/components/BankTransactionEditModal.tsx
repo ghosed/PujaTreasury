@@ -21,6 +21,10 @@ import {
   reconPairKey,
   toCents,
 } from '../utils/reconAllocations';
+import {
+  normalizeBankExpenseCategory,
+  UNCATEGORIZED_CATEGORY_LABEL,
+} from '../utils/statementProcessor';
 
 export interface BankTransactionEditPayload {
   description: string;
@@ -116,7 +120,8 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
     if (allocationSummary && allocationSummary.links.length > 0) {
       setIsRecon(allocationSummary.derivedIsRecon);
       setCategory(
-        allocationSummary.derivedCategory ?? (transaction.category ?? '').trim()
+        allocationSummary.derivedCategory ??
+          normalizeBankExpenseCategory(transaction.transactionType, transaction.category)
       );
     } else {
       setIsRecon(
@@ -124,7 +129,9 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
           ? 'Yes'
           : 'No'
       );
-      setCategory((transaction.category ?? '').trim());
+      setCategory(
+        normalizeBankExpenseCategory(transaction.transactionType, transaction.category)
+      );
     }
     setNotes((transaction.notes ?? '').trim());
   }, [isOpen, transaction, allocationSummary]);
@@ -134,6 +141,12 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
       transaction?.transactionType === 'Income'
         ? [...incomeCategoryOptions]
         : [...expenseCategoryOptions];
+    if (
+      transaction?.transactionType === 'Expense' &&
+      !base.some((c) => c.toLowerCase() === UNCATEGORIZED_CATEGORY_LABEL.toLowerCase())
+    ) {
+      base.push(UNCATEGORIZED_CATEGORY_LABEL);
+    }
     const trimmed = category.trim();
     if (trimmed && !base.some((c) => c.toLowerCase() === trimmed.toLowerCase())) {
       base.unshift(trimmed);
@@ -323,7 +336,9 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
       source: trimmedSrc,
       targetId: trimmedTarget,
       isRecon: isIsReconLocked ? lockedIsReconValue : isRecon,
-      category: isMultipleCategory ? MULTIPLE_CATEGORY_LABEL : category.trim(),
+      category: isMultipleCategory
+        ? MULTIPLE_CATEGORY_LABEL
+        : normalizeBankExpenseCategory(transaction.transactionType, category),
       notes: notes.trim(),
     });
   };
@@ -693,7 +708,9 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
                   disabled={busy}
                   className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none disabled:opacity-60"
                 >
-                  <option value="">None / Uncategorized</option>
+                  {transaction.transactionType === 'Income' && (
+                    <option value="">None / Uncategorized</option>
+                  )}
                   {effectiveCategories.map((cat) => (
                     <option key={cat} value={cat}>
                       {cat}

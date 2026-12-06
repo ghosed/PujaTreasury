@@ -6,6 +6,19 @@ import type {
   UploadedStatement,
 } from '../types/statement.ts';
 
+export const UNCATEGORIZED_CATEGORY_LABEL = 'Uncategorized';
+
+export function normalizeBankExpenseCategory(
+  transactionType: TransactionType,
+  rawCategory?: string
+): string {
+  const trimmed = (rawCategory ?? '').trim();
+  if (transactionType === 'Expense' && !trimmed) {
+    return UNCATEGORIZED_CATEGORY_LABEL;
+  }
+  return trimmed;
+}
+
 const MONTHS: Record<string, string> = {
   jan: '01',
   january: '01',
@@ -441,6 +454,7 @@ export async function processStatements(
         description: rawDesc,
         referenceNumber,
         source,
+        category: transactionType === 'Expense' ? UNCATEGORIZED_CATEGORY_LABEL : '',
         notes,
         sourceFile: stmt.fileName,
         occurrenceIndex,
@@ -659,6 +673,7 @@ export interface BankRuleBackfillUpdate {
   description?: string;
   referenceNumber?: string;
   source?: string;
+  category?: string;
   notes?: string;
 }
 
@@ -672,85 +687,92 @@ export function findBankRuleBackfillUpdates(
   for (const tx of transactions) {
     if (!tx.sheetRowNumber || tx.sheetRowNumber < 1) continue;
     const desc = tx.description.trim();
-    if (!desc) continue;
 
     const patch: BankRuleBackfillUpdate = { sheetRowNumber: tx.sheetRowNumber };
     let changed = false;
 
-    const isCheckTx = isBankCheckTransaction(tx);
+    if (desc) {
+      const isCheckTx = isBankCheckTransaction(tx);
 
-    // 0. Check_Ledger match: replace Check Description with "CHECK <Paid To> <Memo / For>"
-    const matchedCheckDesc =
-      checkRecords.length > 0
-        ? resolveCheckLedgerDescription(tx, checkRecords, defaultBankName)
-        : null;
-    if (matchedCheckDesc && desc !== matchedCheckDesc) {
-      patch.description = matchedCheckDesc;
-      changed = true;
-    }
-
-    const effectiveDesc = matchedCheckDesc ?? desc;
-
-    // 1. Source: Merge WIRE -> WT, rename Transfer -> ACC-T, and re-categorize legacy Amazon, Home Depot, empty, or Other sources
-    const currSrcLower = tx.source.trim().toLowerCase();
-    let nextSource = tx.source;
-    if (currSrcLower === 'wire') {
-      nextSource = 'WT';
-    } else if (currSrcLower === 'transfer') {
-      nextSource = 'ACC-T';
-    } else if (
-      currSrcLower === 'amazon' ||
-      currSrcLower === 'home depot' ||
-      currSrcLower === 'other' ||
-      currSrcLower === ''
-    ) {
-      nextSource = isCheckTx ? 'Check' : categorizeSource(desc);
-    }
-    if (nextSource !== tx.source) {
-      patch.source = nextSource;
-      changed = true;
-    }
-
-    // 2. Notes: Amazon, Home Depot, or Vendor Name for CARD9130 / CARD7574
-    const expectedNote = extractNotes(effectiveDesc, nextSource);
-    const currentNotes = (tx.notes ?? '').trim();
-    const hasProtectedVendorNote = /\bamazon\b|home\s*depot/i.test(currentNotes);
-    if (expectedNote && !hasProtectedVendorNote && currentNotes !== expectedNote && !currentNotes) {
-      patch.notes = expectedNote;
-      changed = true;
-    }
-
-    // 3. Reference # rules: WT/WIRE TRN, Direct Pay Tran ID, ending CARD 7574/9130, Branch/Store Deposit, Mobile Deposit Ref Number
-    const isWire = !isCheckTx && /\b(?:wt|wire|fedwire)\b/i.test(`${nextSource} ${desc}`);
-    const hasTrn = /\bTRN\s*(?:NO\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})\b/i.test(desc);
-    const isDirectPay =
-      !isCheckTx &&
-      (/direct\s*pay[-\s]*payment|\bdirect\s*pay\b/i.test(desc) ||
-        /direct\s*pay/i.test(nextSource));
-    const hasDirectPayTranId = isDirectPay && Boolean(extractDirectPayTranId(desc));
-    const endsWithCard = !isCheckTx && /\bCARD\s*(?:7574|9130)\s*$/i.test(desc);
-    const isDeposit =
-      !isCheckTx &&
-      (/\b(?:edeposit|mobile\s*(?:check\s*)?dep(?:osit)?|deposit|counter\s*credit)\b/i.test(
-        desc
-      ) ||
-        /^deposit$/i.test(nextSource));
-    const hasDepositRef =
-      isDeposit && /\bRef(?:erence)?\s*(?:Number|Num|No\.?)\s*:\s*([A-Z0-9-]+)\b/i.test(desc);
-    const isBranchDeposit = isDeposit && !hasDepositRef && /\b(?:branch|store)\b/i.test(desc);
-
-    if (
-      (isWire && hasTrn) ||
-      hasDirectPayTranId ||
-      endsWithCard ||
-      isBranchDeposit ||
-      hasDepositRef
-    ) {
-      const expectedRef = extractReferenceNumber(desc, undefined, nextSource);
-      if (expectedRef && tx.referenceNumber.trim() !== expectedRef) {
-        patch.referenceNumber = expectedRef;
+      // 0. Check_Ledger match: replace Check Description with "CHECK <Paid To> <Memo / For>"
+      const matchedCheckDesc =
+        checkRecords.length > 0
+          ? resolveCheckLedgerDescription(tx, checkRecords, defaultBankName)
+          : null;
+      if (matchedCheckDesc && desc !== matchedCheckDesc) {
+        patch.description = matchedCheckDesc;
         changed = true;
       }
+
+      const effectiveDesc = matchedCheckDesc ?? desc;
+
+      // 1. Source: Merge WIRE -> WT, rename Transfer -> ACC-T, and re-categorize legacy Amazon, Home Depot, empty, or Other sources
+      const currSrcLower = tx.source.trim().toLowerCase();
+      let nextSource = tx.source;
+      if (currSrcLower === 'wire') {
+        nextSource = 'WT';
+      } else if (currSrcLower === 'transfer') {
+        nextSource = 'ACC-T';
+      } else if (
+        currSrcLower === 'amazon' ||
+        currSrcLower === 'home depot' ||
+        currSrcLower === 'other' ||
+        currSrcLower === ''
+      ) {
+        nextSource = isCheckTx ? 'Check' : categorizeSource(desc);
+      }
+      if (nextSource !== tx.source) {
+        patch.source = nextSource;
+        changed = true;
+      }
+
+      // 2. Notes: Amazon, Home Depot, or Vendor Name for CARD9130 / CARD7574
+      const expectedNote = extractNotes(effectiveDesc, nextSource);
+      const currentNotes = (tx.notes ?? '').trim();
+      const hasProtectedVendorNote = /\bamazon\b|home\s*depot/i.test(currentNotes);
+      if (expectedNote && !hasProtectedVendorNote && currentNotes !== expectedNote && !currentNotes) {
+        patch.notes = expectedNote;
+        changed = true;
+      }
+
+      // 3. Reference # rules: WT/WIRE TRN, Direct Pay Tran ID, ending CARD 7574/9130, Branch/Store Deposit, Mobile Deposit Ref Number
+      const isWire = !isCheckTx && /\b(?:wt|wire|fedwire)\b/i.test(`${nextSource} ${desc}`);
+      const hasTrn = /\bTRN\s*(?:NO\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})\b/i.test(desc);
+      const isDirectPay =
+        !isCheckTx &&
+        (/direct\s*pay[-\s]*payment|\bdirect\s*pay\b/i.test(desc) ||
+          /direct\s*pay/i.test(nextSource));
+      const hasDirectPayTranId = isDirectPay && Boolean(extractDirectPayTranId(desc));
+      const endsWithCard = !isCheckTx && /\bCARD\s*(?:7574|9130)\s*$/i.test(desc);
+      const isDeposit =
+        !isCheckTx &&
+        (/\b(?:edeposit|mobile\s*(?:check\s*)?dep(?:osit)?|deposit|counter\s*credit)\b/i.test(
+          desc
+        ) ||
+          /^deposit$/i.test(nextSource));
+      const hasDepositRef =
+        isDeposit && /\bRef(?:erence)?\s*(?:Number|Num|No\.?)\s*:\s*([A-Z0-9-]+)\b/i.test(desc);
+      const isBranchDeposit = isDeposit && !hasDepositRef && /\b(?:branch|store)\b/i.test(desc);
+
+      if (
+        (isWire && hasTrn) ||
+        hasDirectPayTranId ||
+        endsWithCard ||
+        isBranchDeposit ||
+        hasDepositRef
+      ) {
+        const expectedRef = extractReferenceNumber(desc, undefined, nextSource);
+        if (expectedRef && tx.referenceNumber.trim() !== expectedRef) {
+          patch.referenceNumber = expectedRef;
+          changed = true;
+        }
+      }
+    }
+
+    // 4. Category: assign "Uncategorized" to any Bank Expense with a blank category
+    if (tx.transactionType === 'Expense' && !(tx.category ?? '').trim()) {
+      patch.category = UNCATEGORIZED_CATEGORY_LABEL;
+      changed = true;
     }
 
     if (changed) {

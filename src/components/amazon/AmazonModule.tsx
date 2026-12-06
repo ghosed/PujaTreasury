@@ -76,6 +76,11 @@ import {
   AmazonCategorizeModal,
   AmazonCategorizeReviewItem,
 } from './AmazonCategorizeModal';
+import {
+  computeAmazonCardSummaries,
+  resolveAmazonCardGroup,
+} from '../../utils/amazonCardSummary';
+import { AmazonCardSummarySection } from './AmazonCardSummarySection';
 import { AmazonDeleteConfirmModal } from './AmazonDeleteConfirmModal';
 
 interface AmazonModuleProps {
@@ -217,6 +222,7 @@ export const AmazonModule: React.FC<AmazonModuleProps> = ({
   const [reconFilter, setReconFilter] = useState<ReconFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>('all');
+  const [cardFilter, setCardFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -678,11 +684,11 @@ export const AmazonModule: React.FC<AmazonModuleProps> = ({
     return map;
   }, [bankRecords]);
 
-  const filteredRecords = useMemo(() => {
+  const recordsBeforeCardFilter = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const queryAmountCents = parseExactAmountQueryCents(searchQuery);
 
-    const filtered = combinedRecords.filter((rec) => {
+    return combinedRecords.filter((rec) => {
       if (originFilter === 'sheet' && rec.sourceOrigin !== 'sheet') return false;
       if (originFilter === 'ready' && (rec.sourceOrigin !== 'scan' || rec.isDuplicate))
         return false;
@@ -731,6 +737,30 @@ export const AmazonModule: React.FC<AmazonModuleProps> = ({
 
       return true;
     });
+  }, [
+    combinedRecords,
+    originFilter,
+    statusFilter,
+    reconFilter,
+    categoryFilter,
+    paymentMethodFilter,
+    startDate,
+    endDate,
+    searchQuery,
+  ]);
+
+  const cardSummaries = useMemo(
+    () => computeAmazonCardSummaries(recordsBeforeCardFilter),
+    [recordsBeforeCardFilter]
+  );
+
+  const filteredRecords = useMemo(() => {
+    const filtered =
+      cardFilter === 'all'
+        ? recordsBeforeCardFilter
+        : recordsBeforeCardFilter.filter(
+            (rec) => resolveAmazonCardGroup(rec.paymentMethod).key === cardFilter
+          );
 
     return [...filtered].sort((a, b) => {
       if (sortField === 'orderNumber') {
@@ -759,19 +789,7 @@ export const AmazonModule: React.FC<AmazonModuleProps> = ({
       }
       return b.uniqueId.localeCompare(a.uniqueId);
     });
-  }, [
-    combinedRecords,
-    originFilter,
-    statusFilter,
-    reconFilter,
-    categoryFilter,
-    paymentMethodFilter,
-    startDate,
-    endDate,
-    searchQuery,
-    sortField,
-    sortOrder,
-  ]);
+  }, [recordsBeforeCardFilter, cardFilter, sortField, sortOrder]);
 
   const legacySheetUpdates = useMemo(() => {
     const updates: Array<{ sheetRowNumber: number; uniqueId: string }> = [];
@@ -1672,12 +1690,20 @@ export const AmazonModule: React.FC<AmazonModuleProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleSelectCard = (cardKey: string) => {
+    setCardFilter((prev) => (prev === cardKey ? 'all' : cardKey));
+    if (paymentMethodFilter !== 'all') {
+      setPaymentMethodFilter('all');
+    }
+  };
+
   const resetFilters = () => {
     setOriginFilter('all');
     setStatusFilter('all');
     setReconFilter('all');
     setCategoryFilter('all');
     setPaymentMethodFilter('all');
+    setCardFilter('all');
     setSearchQuery('');
     setStartDate('');
     setEndDate('');
@@ -2212,6 +2238,15 @@ export const AmazonModule: React.FC<AmazonModuleProps> = ({
             </div>
           )}
 
+          {/* Summary by Cards */}
+          <AmazonCardSummarySection
+            summaries={cardSummaries}
+            selectedCardKey={cardFilter}
+            isLoading={isLoadingSheet}
+            onSelectCard={handleSelectCard}
+            onClearCardFilter={() => setCardFilter('all')}
+          />
+
           {/* KPI Strip */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <div className="rounded-lg border border-slate-200 bg-white px-4 py-3.5">
@@ -2384,7 +2419,12 @@ export const AmazonModule: React.FC<AmazonModuleProps> = ({
                 {/* Payment Method Filter */}
                 <select
                   value={paymentMethodFilter}
-                  onChange={(e) => setPaymentMethodFilter(e.target.value)}
+                  onChange={(e) => {
+                    setPaymentMethodFilter(e.target.value);
+                    if (e.target.value !== 'all') {
+                      setCardFilter('all');
+                    }
+                  }}
                   aria-label="Filter by Payment Method"
                   title="Filter orders by Payment Method"
                   className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-teal-700 focus:outline-none"
@@ -2419,6 +2459,7 @@ export const AmazonModule: React.FC<AmazonModuleProps> = ({
                   statusFilter !== 'all' ||
                   reconFilter !== 'all' ||
                   paymentMethodFilter !== 'all' ||
+                  cardFilter !== 'all' ||
                   categoryFilter !== 'all' ||
                   searchQuery ||
                   startDate ||
@@ -2519,6 +2560,7 @@ export const AmazonModule: React.FC<AmazonModuleProps> = ({
           statusFilter !== 'all' ||
           reconFilter !== 'all' ||
           paymentMethodFilter !== 'all' ||
+          cardFilter !== 'all' ||
           categoryFilter !== 'all' ||
           Boolean(searchQuery) ||
           Boolean(startDate) ||

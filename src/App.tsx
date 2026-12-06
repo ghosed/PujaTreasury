@@ -31,8 +31,10 @@ import { CheckRecord } from './types/check';
 import {
   extractNotes,
   findBankRuleBackfillUpdates,
+  normalizeBankExpenseCategory,
   processStatements,
   resolveCheckLedgerDescription,
+  UNCATEGORIZED_CATEGORY_LABEL,
 } from './utils/statementProcessor';
 import {
   clearCachedToken,
@@ -372,8 +374,49 @@ export default function App() {
           expenseWs.records,
           loadedReconLinks?.links ?? []
         );
-        const pujaPatches = plan.bankUpdatesByTab.Puja;
-        const regularPatches = plan.bankUpdatesByTab.Regular;
+
+        const mergeUncategorizedExpenseRule = (
+          rows: NormalizedTransaction[],
+          existingPatches: typeof plan.bankUpdatesByTab.Puja
+        ) => {
+          const patchByRow = new Map<number, (typeof existingPatches)[number]>();
+          for (const p of existingPatches) {
+            patchByRow.set(p.sheetRowNumber, { ...p });
+          }
+          let uncategorizedAdded = 0;
+          for (const tx of rows) {
+            if (!tx.sheetRowNumber || tx.sheetRowNumber < 1) continue;
+            if (tx.transactionType !== 'Expense') continue;
+            if ((tx.category ?? '').trim() !== '') continue;
+            const existing = patchByRow.get(tx.sheetRowNumber);
+            if (existing?.category?.trim()) continue;
+            patchByRow.set(tx.sheetRowNumber, {
+              ...(existing ?? { sheetRowNumber: tx.sheetRowNumber }),
+              category: UNCATEGORIZED_CATEGORY_LABEL,
+            });
+            uncategorizedAdded++;
+          }
+          return {
+            patches: Array.from(patchByRow.values()),
+            uncategorizedAdded,
+          };
+        };
+
+        const pujaMerged = mergeUncategorizedExpenseRule(
+          pujaLoaded.transactions,
+          plan.bankUpdatesByTab.Puja
+        );
+        const regularMerged = mergeUncategorizedExpenseRule(
+          regularLoaded.transactions,
+          plan.bankUpdatesByTab.Regular
+        );
+        const pujaPatches = pujaMerged.patches;
+        const regularPatches = regularMerged.patches;
+        const hasLinkedBankUpdates =
+          plan.bankUpdatesByTab.Puja.length > 0 ||
+          plan.bankUpdatesByTab.Regular.length > 0;
+        const uncategorizedBackfilled =
+          pujaMerged.uncategorizedAdded + regularMerged.uncategorizedAdded;
         const expPatches = plan.expenseUpdates;
 
         let bankUpdated = 0;
@@ -470,9 +513,19 @@ export default function App() {
         }
 
         if (!options?.silent && (bankUpdated > 0 || expenseUpdated > 0)) {
-          setReconcileMessage(
-            `Enforced linked reconciliation rule: set Is_Recon="Yes" and synced Category across ${bankUpdated.toLocaleString()} Bank row(s) and ${expenseUpdated.toLocaleString()} Expense row(s).`
-          );
+          if (hasLinkedBankUpdates || expenseUpdated > 0) {
+            const uncatSuffix =
+              uncategorizedBackfilled > 0
+                ? ` Assigned "${UNCATEGORIZED_CATEGORY_LABEL}" to ${uncategorizedBackfilled.toLocaleString()} blank Bank Expense row(s).`
+                : '';
+            setReconcileMessage(
+              `Enforced linked reconciliation rule: set Is_Recon="Yes" and synced Category across ${bankUpdated.toLocaleString()} Bank row(s) and ${expenseUpdated.toLocaleString()} Expense row(s).${uncatSuffix}`
+            );
+          } else if (uncategorizedBackfilled > 0) {
+            setReconcileMessage(
+              `Assigned "${UNCATEGORIZED_CATEGORY_LABEL}" to ${uncategorizedBackfilled.toLocaleString()} blank Bank Expense row(s) across Puja and Regular.`
+            );
+          }
         }
       } catch {
         // Non-blocking background rule enforcement; manual Reconcile remains available
@@ -572,7 +625,10 @@ export default function App() {
         source: ov?.source ?? tx.source,
         targetId: nextTargetId,
         isRecon: nextTargetId.trim() !== '' ? 'Yes' : (ov?.isRecon ?? tx.isRecon ?? 'No'),
-        category: ov?.category ?? tx.category ?? '',
+        category: normalizeBankExpenseCategory(
+          tx.transactionType,
+          ov?.category ?? tx.category
+        ),
         notes: nextNotes,
       };
     });
@@ -791,12 +847,20 @@ export default function App() {
     tx: NormalizedTransaction,
     patch: { category?: string; isRecon?: 'Yes' | 'No' }
   ) => {
+    const normalizedPatch: { category?: string; isRecon?: 'Yes' | 'No' } =
+      patch.category !== undefined
+        ? {
+            ...patch,
+            category: normalizeBankExpenseCategory(tx.transactionType, patch.category),
+          }
+        : patch;
+
     if (!tx.sheetRowNumber) {
       setBankFieldOverrides((prev) => ({
         ...prev,
         [tx.uniqueId]: {
           ...prev[tx.uniqueId],
-          ...patch,
+          ...normalizedPatch,
         },
       }));
       return;
@@ -818,8 +882,8 @@ export default function App() {
         row.rowKey === tx.rowKey
           ? {
               ...row,
-              category: patch.category ?? row.category,
-              isRecon: patch.isRecon ?? row.isRecon,
+              category: normalizedPatch.category ?? row.category,
+              isRecon: normalizedPatch.isRecon ?? row.isRecon,
             }
           : row
       ),
@@ -834,7 +898,7 @@ export default function App() {
         [
           {
             sheetRowNumber: tx.sheetRowNumber,
-            ...patch,
+            ...normalizedPatch,
           },
         ]
       );
@@ -880,6 +944,7 @@ export default function App() {
           : updates.isRecon;
     const normalizedUpdates: BankTransactionEditPayload = {
       ...updates,
+      category: normalizeBankExpenseCategory(tx.transactionType, updates.category),
       isRecon: resolvedIsRecon,
     };
 
@@ -1015,7 +1080,7 @@ export default function App() {
       await loadSheetLedger(account, token);
       setReconcileMessage(
         updatedCount > 0
-          ? `Applied updated Check Description, Reference #, Source, and Notes rules to ${updatedCount.toLocaleString()} row(s) in "${account}".`
+          ? `Applied updated Check Description, Reference #, Source, Category (Uncategorized), and Notes rules to ${updatedCount.toLocaleString()} row(s) in "${account}".`
           : `Initialized the "Notes" column header in "${account}".`
       );
     } catch (err) {
@@ -1374,10 +1439,16 @@ export default function App() {
   }, [transactions]);
 
   const bankExpenseCategoryOptions = useMemo(() => {
-    if (bankLookupCategories.expenseCategories.length > 0) {
-      return bankLookupCategories.expenseCategories;
+    const base =
+      bankLookupCategories.expenseCategories.length > 0
+        ? [...bankLookupCategories.expenseCategories]
+        : [...expenseCategories];
+    if (
+      !base.some((c) => c.toLowerCase() === UNCATEGORIZED_CATEGORY_LABEL.toLowerCase())
+    ) {
+      base.push(UNCATEGORIZED_CATEGORY_LABEL);
     }
-    return expenseCategories;
+    return base;
   }, [bankLookupCategories.expenseCategories, expenseCategories]);
 
   const bankIncomeCategoryOptions = useMemo(
@@ -1549,7 +1620,7 @@ export default function App() {
         const effectiveCat =
           alloc?.derivedCategory === MULTIPLE_CATEGORY_LABEL
             ? MULTIPLE_CATEGORY_LABEL
-            : (tx.category ?? '').trim();
+            : normalizeBankExpenseCategory(tx.transactionType, tx.category);
         if (effectiveCat.toLowerCase() !== categoryFilter.toLowerCase()) {
           return false;
         }
@@ -3275,7 +3346,9 @@ export default function App() {
                           <strong>{bankRuleBackfillUpdates.length.toLocaleString()}</strong>{' '}
                           existing row(s) in <strong>{account}</strong> can be updated with the new{' '}
                           <strong>Check Description</strong> (Check_Ledger match),{' '}
-                          <strong>Notes</strong> (Amazon/Home Depot/Card Vendors), <strong>Source</strong>, and{' '}
+                          <strong>Notes</strong> (Amazon/Home Depot/Card Vendors),{' '}
+                          <strong>Category</strong> (Uncategorized for blank Expenses),{' '}
+                          <strong>Source</strong>, and{' '}
                           <strong>Reference #</strong> (WT TRN#, Direct Pay Tran ID, CARD 7574/9130, BRANCH, Mobile Ref #) rules.
                         </>
                       )}

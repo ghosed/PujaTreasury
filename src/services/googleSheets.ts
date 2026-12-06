@@ -7,6 +7,7 @@ import {
 } from '../types/statement';
 import {
   categorizeSource,
+  normalizeBankExpenseCategory,
   normalizeDate,
   parseSignedAmount,
 } from '../utils/statementProcessor';
@@ -567,7 +568,7 @@ export async function executeSyncPlan(
     }
     row[targetIdColIndex] = tx.targetId ?? '';
     row[isReconColIndex] = tx.isRecon ?? 'No';
-    row[categoryColIndex] = tx.category ?? '';
+    row[categoryColIndex] = normalizeBankExpenseCategory(tx.transactionType, tx.category);
     row[notesColIndex] = tx.notes ?? '';
     rowsToWrite.push(row);
   }

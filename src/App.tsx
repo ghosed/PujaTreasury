@@ -135,9 +135,15 @@ export default function App() {
   const [needsAuth, setNeedsAuth] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  // Account & Uploaded Statements
+  // Account & Uploaded Statements (scoped per account tab so Puja & Regular CSVs never mix)
   const [account, setAccount] = useState<AccountType>('Puja');
-  const [statements, setStatements] = useState<UploadedStatement[]>([]);
+  const [statementsByAccount, setStatementsByAccount] = useState<
+    Record<AccountType, UploadedStatement[]>
+  >({
+    Puja: [],
+    Regular: [],
+  });
+  const statements = statementsByAccount[account];
   const [isDragging, setIsDragging] = useState(false);
   const [editingStatementId, setEditingStatementId] = useState<string | null>(null);
 
@@ -176,6 +182,7 @@ export default function App() {
     Record<AccountType, BankSheetColumnLayout>
   >({
     Puja: {
+      hasHeaderRow: false,
       hasTargetIdHeader: false,
       targetIdColIndex: 7,
       hasIsReconHeader: false,
@@ -186,6 +193,7 @@ export default function App() {
       notesColIndex: 10,
     },
     Regular: {
+      hasHeaderRow: false,
       hasTargetIdHeader: false,
       targetIdColIndex: 7,
       hasIsReconHeader: false,
@@ -270,6 +278,7 @@ export default function App() {
         setSheetLayoutByAccount((prev) => ({
           ...prev,
           [targetAccount]: {
+            hasHeaderRow: loaded.hasHeaderRow,
             descriptionColIndex: loaded.descriptionColIndex,
             referenceColIndex: loaded.referenceColIndex,
             sourceColIndex: loaded.sourceColIndex,
@@ -472,6 +481,7 @@ export default function App() {
         });
         setSheetLayoutByAccount({
           Puja: {
+            hasHeaderRow: pujaLoaded.hasHeaderRow,
             descriptionColIndex: pujaLoaded.descriptionColIndex,
             referenceColIndex: pujaLoaded.referenceColIndex,
             sourceColIndex: pujaLoaded.sourceColIndex,
@@ -481,10 +491,11 @@ export default function App() {
             isReconColIndex: pujaLoaded.isReconColIndex,
             hasCategoryHeader: pujaLoaded.hasCategoryHeader || pujaPatches.length > 0,
             categoryColIndex: pujaLoaded.categoryColIndex,
-            hasNotesHeader: pujaLoaded.hasNotesHeader,
+            hasNotesHeader: pujaLoaded.hasNotesHeader || pujaPatches.length > 0,
             notesColIndex: pujaLoaded.notesColIndex,
           },
           Regular: {
+            hasHeaderRow: regularLoaded.hasHeaderRow,
             descriptionColIndex: regularLoaded.descriptionColIndex,
             referenceColIndex: regularLoaded.referenceColIndex,
             sourceColIndex: regularLoaded.sourceColIndex,
@@ -494,7 +505,7 @@ export default function App() {
             isReconColIndex: regularLoaded.isReconColIndex,
             hasCategoryHeader: regularLoaded.hasCategoryHeader || regularPatches.length > 0,
             categoryColIndex: regularLoaded.categoryColIndex,
-            hasNotesHeader: regularLoaded.hasNotesHeader,
+            hasNotesHeader: regularLoaded.hasNotesHeader || regularPatches.length > 0,
             notesColIndex: regularLoaded.notesColIndex,
           },
         });
@@ -519,7 +530,7 @@ export default function App() {
                 ? ` Assigned "${UNCATEGORIZED_CATEGORY_LABEL}" to ${uncategorizedBackfilled.toLocaleString()} blank Bank Expense row(s).`
                 : '';
             setReconcileMessage(
-              `Enforced linked reconciliation rule: set Is_Recon="Yes" and synced Category across ${bankUpdated.toLocaleString()} Bank row(s) and ${expenseUpdated.toLocaleString()} Expense row(s).${uncatSuffix}`
+              `Enforced linked reconciliation rule: set Is_Recon="Yes" and synced Category / Recon Source across ${bankUpdated.toLocaleString()} Bank row(s) and ${expenseUpdated.toLocaleString()} Expense row(s).${uncatSuffix}`
             );
           } else if (uncategorizedBackfilled > 0) {
             setReconcileMessage(
@@ -724,43 +735,49 @@ export default function App() {
     setErrorMessage(null);
   };
 
-  const ingestFiles = useCallback(async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList).filter(
-      (f) => f.name.toLowerCase().endsWith('.csv') || f.type.includes('csv') || f.type === ''
-    );
-    if (files.length === 0) {
-      setErrorMessage('Please select valid .csv bank statement files.');
-      return;
-    }
-
-    setErrorMessage(null);
-    setSyncResult(null);
-
-    const parsed: UploadedStatement[] = [];
-    for (const file of files) {
-      const text = await file.text();
-      const { headers, rows, skippedPreambleLines } = parseCsvText(text);
-      if (headers.length === 0 || rows.length === 0) {
-        setErrorMessage(`"${file.name}" appears to be empty or has no readable rows.`);
-        continue;
+  const ingestFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const files = Array.from(fileList).filter(
+        (f) => f.name.toLowerCase().endsWith('.csv') || f.type.includes('csv') || f.type === ''
+      );
+      if (files.length === 0) {
+        setErrorMessage('Please select valid .csv bank statement files.');
+        return;
       }
-      const detected = detectColumnMapping(headers);
-      parsed.push({
-        id: `${file.name}-${file.size}-${crypto.randomUUID()}`,
-        fileName: file.name,
-        fileSize: file.size,
-        rawHeaders: headers,
-        rawRows: rows,
-        skippedPreambleLines,
-        mapping: detected.mapping,
-        mappingStatus: detected.status,
-      });
-    }
 
-    if (parsed.length > 0) {
-      setStatements((prev) => [...prev, ...parsed]);
-    }
-  }, []);
+      setErrorMessage(null);
+      setSyncResult(null);
+
+      const parsed: UploadedStatement[] = [];
+      for (const file of files) {
+        const text = await file.text();
+        const { headers, rows, skippedPreambleLines } = parseCsvText(text);
+        if (headers.length === 0 || rows.length === 0) {
+          setErrorMessage(`"${file.name}" appears to be empty or has no readable rows.`);
+          continue;
+        }
+        const detected = detectColumnMapping(headers);
+        parsed.push({
+          id: `${file.name}-${file.size}-${crypto.randomUUID()}`,
+          fileName: file.name,
+          fileSize: file.size,
+          rawHeaders: headers,
+          rawRows: rows,
+          skippedPreambleLines,
+          mapping: detected.mapping,
+          mappingStatus: detected.status,
+        });
+      }
+
+      if (parsed.length > 0) {
+        setStatementsByAccount((prev) => ({
+          ...prev,
+          [account]: [...prev[account], ...parsed],
+        }));
+      }
+    },
+    [account]
+  );
 
   const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -778,25 +795,32 @@ export default function App() {
   };
 
   const handleRemoveStatement = (id: string) => {
-    setStatements((prev) => prev.filter((s) => s.id !== id));
+    setStatementsByAccount((prev) => ({
+      ...prev,
+      [account]: prev[account].filter((s) => s.id !== id),
+    }));
     setSyncResult(null);
   };
 
   const handleClearStatements = () => {
-    setStatements([]);
+    setStatementsByAccount((prev) => ({
+      ...prev,
+      [account]: [],
+    }));
     setResolutions({});
     setSyncResult(null);
     setErrorMessage(null);
   };
 
   const handleSaveMapping = (statementId: string, mapping: ColumnMapping) => {
-    setStatements((prev) =>
-      prev.map((stmt) =>
+    setStatementsByAccount((prev) => ({
+      ...prev,
+      [account]: prev[account].map((stmt) =>
         stmt.id === statementId
           ? { ...stmt, mapping, mappingStatus: 'manual' }
           : stmt
-      )
-    );
+      ),
+    }));
   };
 
   const handleResolveFlag = (
@@ -1057,7 +1081,8 @@ export default function App() {
 
   const handleApplyBankRuleUpdates = async () => {
     const layout = sheetLayoutByAccount[account];
-    const needsNotesCol = loadedAccounts[account] && !layout.hasNotesHeader;
+    const needsNotesCol =
+      loadedAccounts[account] && Boolean(layout.hasHeaderRow) && !layout.hasNotesHeader;
     if (bankRuleBackfillUpdates.length === 0 && !needsNotesCol) return;
 
     const token = await getAccessToken();
@@ -1300,41 +1325,61 @@ export default function App() {
     setIsSyncing(true);
     setErrorMessage(null);
     try {
+      const targetTab = pendingSyncPlan.tabName;
       const result = await executeSyncPlan(token, pendingSyncPlan);
       const appendedRows = pendingSyncPlan.toAppend;
       const appendedIds = appendedRows.map((tx) => tx.uniqueId);
 
       setNewlySyncedIdsByAccount((prev) => {
-        const nextSet = new Set(prev[account]);
+        const nextSet = new Set(prev[targetTab]);
         appendedIds.forEach((id) => nextSet.add(id));
-        return { ...prev, [account]: nextSet };
+        return { ...prev, [targetTab]: nextSet };
       });
       setExistingIdsByAccount((prev) => {
-        const nextSet = new Set(prev[account]);
+        const nextSet = new Set(prev[targetTab]);
         appendedIds.forEach((id) => nextSet.add(id));
-        return { ...prev, [account]: nextSet };
+        return { ...prev, [targetTab]: nextSet };
       });
-      setSheetTransactionsByAccount((prev) => {
-        const current = prev[account];
-        const existingIdSet = new Set(current.map((tx) => tx.uniqueId));
-        const newSheetEntries: NormalizedTransaction[] = appendedRows
-          .filter((tx) => !existingIdSet.has(tx.uniqueId))
-          .map((tx) => ({
-            ...tx,
-            rowKey: `sheet-${account}-synced-${tx.uniqueId}`,
-            sourceFile: `Google Sheet (${account})`,
-            reviewStatus: 'ok',
-            syncStatus: 'newly-synced',
-          }));
-        return {
+
+      // Reload the synced tab from Google Sheets so newly appended rows immediately
+      // receive authoritative sheetRowNumbers and updated column headers (enabling inline edits,
+      // edit-modal expense linking, and reconciliation without a manual refresh).
+      try {
+        await loadSheetLedger(targetTab, token);
+      } catch {
+        setSheetTransactionsByAccount((prev) => {
+          const current = prev[targetTab];
+          const existingIdSet = new Set(current.map((tx) => tx.uniqueId));
+          const newSheetEntries: NormalizedTransaction[] = appendedRows
+            .filter((tx) => !existingIdSet.has(tx.uniqueId))
+            .map((tx) => ({
+              ...tx,
+              rowKey: `sheet-${targetTab}-synced-${tx.uniqueId}`,
+              sourceFile: `Google Sheet (${targetTab})`,
+              reviewStatus: 'ok',
+              syncStatus: 'newly-synced',
+            }));
+          return {
+            ...prev,
+            [targetTab]: [...current, ...newSheetEntries],
+          };
+        });
+        setSheetLayoutByAccount((prev) => ({
           ...prev,
-          [account]: [...current, ...newSheetEntries],
-        };
-      });
-      setLoadedAccounts((prev) => ({
-        ...prev,
-        [account]: true,
-      }));
+          [targetTab]: {
+            ...prev[targetTab],
+            hasHeaderRow: true,
+            hasTargetIdHeader: true,
+            hasIsReconHeader: true,
+            hasCategoryHeader: true,
+            hasNotesHeader: true,
+          },
+        }));
+        setLoadedAccounts((prev) => ({
+          ...prev,
+          [targetTab]: true,
+        }));
+      }
 
       setSyncResult(result);
       setPendingSyncPlan(null);
@@ -2192,6 +2237,7 @@ export default function App() {
                       title={`Switch active Bank_Ledger worksheet tab to "${acct}"`}
                       onClick={() => {
                         setAccount(acct);
+                        setEditingStatementId(null);
                         setSyncResult(null);
                       }}
                       className={`rounded py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
@@ -3326,7 +3372,8 @@ export default function App() {
 
             {/* Updated Bank_Ledger Rules Backfill Callout */}
             {loadedAccounts[account] &&
-              (!sheetLayoutByAccount[account].hasNotesHeader ||
+              ((Boolean(sheetLayoutByAccount[account].hasHeaderRow) &&
+                !sheetLayoutByAccount[account].hasNotesHeader) ||
                 bankRuleBackfillUpdates.length > 0) && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
                   <div className="flex items-center gap-2">
@@ -3349,7 +3396,7 @@ export default function App() {
                           <strong>Notes</strong> (Amazon/Home Depot/Card Vendors),{' '}
                           <strong>Category</strong> (Uncategorized for blank Expenses),{' '}
                           <strong>Source</strong>, and{' '}
-                          <strong>Reference #</strong> (WT TRN#, Direct Pay Tran ID, CARD 7574/9130, BRANCH, Mobile Ref #) rules.
+                          <strong>Reference #</strong> (WT TRN#, Direct Pay Tran ID, CARD ####, BRANCH, Mobile Ref #) rules.
                         </>
                       )}
                     </span>

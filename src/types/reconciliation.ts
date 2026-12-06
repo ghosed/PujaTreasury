@@ -63,6 +63,8 @@ export interface AllocationSummary {
   derivedIsRecon: 'Yes' | 'No';
   /** Single shared category, or 'Multiple' if links span 2+ distinct categories */
   derivedCategory: string | undefined;
+  /** Derived Bank account source(s) for Expense_Ledger Recon Source (e.g. 'Puja Bank', 'Regular Bank', or 'Puja Bank, Regular Bank') */
+  derivedReconSource?: string;
 }
 
 export interface LoadedReconLinks {

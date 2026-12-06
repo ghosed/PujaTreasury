@@ -81,6 +81,24 @@ export function formatIdList(ids: string[]): string {
   return out.join(', ');
 }
 
+/**
+ * Formats one or more Bank_Ledger account tabs into the canonical Expense_Ledger
+ * `Recon Source` label (e.g. "Puja Bank", "Regular Bank", or "Puja Bank, Regular Bank").
+ */
+export function formatBankReconSource(tabs: Iterable<AccountType>): string {
+  const seen = new Set<AccountType>();
+  const ordered: AccountType[] = [];
+  for (const tab of tabs) {
+    if (tab !== 'Puja' && tab !== 'Regular') continue;
+    if (!seen.has(tab)) {
+      seen.add(tab);
+      ordered.push(tab);
+    }
+  }
+  ordered.sort((a, b) => (a === b ? 0 : a === 'Puja' ? -1 : 1));
+  return ordered.map((tab) => `${tab} Bank`).join(', ');
+}
+
 export function reconPairKey(
   bankUniqueId: string,
   targetType: ReconTargetType,
@@ -202,6 +220,9 @@ function summarizeAllocation(
         ? distinctCategories[0]
         : MULTIPLE_CATEGORY_LABEL;
 
+  const derivedReconSource =
+    links.length > 0 ? formatBankReconSource(links.map((l) => l.bankTab)) : undefined;
+
   return {
     totalAmount: fromCents(safeTotalCents),
     totalCents: safeTotalCents,
@@ -216,6 +237,7 @@ function summarizeAllocation(
     status,
     derivedIsRecon: status === 'full' ? 'Yes' : 'No',
     derivedCategory,
+    derivedReconSource,
   };
 }
 
@@ -234,6 +256,16 @@ export function buildEffectiveReconLinks(
   const banksWithExplicitLinks = new Set<string>();
   const expensesWithExplicitLinks = new Set<string>();
 
+  // Index sheet-persisted bank expenses & expense records so explicit links resolve authoritative bankTab
+  const bankById = new Map<string, BankLedgerEntry>();
+  for (const entry of bankEntries) {
+    if (entry.tx.reviewStatus === 'discarded') continue;
+    const idNorm = entry.tx.uniqueId.trim().toLowerCase();
+    if (idNorm && !bankById.has(idNorm)) {
+      bankById.set(idNorm, entry);
+    }
+  }
+
   for (const link of sheetLinks) {
     const bankIdNorm = link.bankUniqueId.trim().toLowerCase();
     const targetIdNorm = link.targetId.trim().toLowerCase();
@@ -243,24 +275,17 @@ export function buildEffectiveReconLinks(
     if (seenPairs.has(pKey)) continue;
     seenPairs.add(pKey);
 
+    const resolvedBankTab = bankById.get(bankIdNorm)?.tab ?? link.bankTab;
+
     effective.push({
       ...link,
+      bankTab: resolvedBankTab,
       allocatedCents: toCents(link.allocatedAmount),
       allocatedAmount: fromCents(toCents(link.allocatedAmount)),
     });
     banksWithExplicitLinks.add(bankIdNorm);
     if (link.targetType === 'Expense') {
       expensesWithExplicitLinks.add(targetIdNorm);
-    }
-  }
-
-  // Index sheet-persisted bank expenses & expense records for legacy 1:1 fallback
-  const bankById = new Map<string, BankLedgerEntry>();
-  for (const entry of bankEntries) {
-    if (entry.tx.reviewStatus === 'discarded') continue;
-    const idNorm = entry.tx.uniqueId.trim().toLowerCase();
-    if (idNorm && !bankById.has(idNorm)) {
-      bankById.set(idNorm, entry);
     }
   }
 
@@ -656,6 +681,8 @@ export function computeDerivedLedgerSyncPatches(
     const expectedReconSourceId = formatIdList(summary.partnerIds);
     const currentReconSourceId = exp.reconSourceId.trim();
     const currentNormalizedReconSourceId = formatIdList(parseIdList(currentReconSourceId));
+    const expectedReconSource = summary.derivedReconSource ?? '';
+    const currentReconSource = exp.reconSource.trim();
 
     const patch: LinkedExpenseFieldPatch = {
       sheetRowNumber: exp.sheetRowNumber,
@@ -663,6 +690,10 @@ export function computeDerivedLedgerSyncPatches(
     let changed = false;
 
     if (summary.links.length > 0) {
+      if (expectedReconSource && currentReconSource !== expectedReconSource) {
+        patch.reconSource = expectedReconSource;
+        changed = true;
+      }
       if (
         currentNormalizedReconSourceId.toLowerCase() !==
         expectedReconSourceId.toLowerCase()
@@ -676,6 +707,10 @@ export function computeDerivedLedgerSyncPatches(
       }
     } else if (options?.touchedExpenseIds?.has(expIdNorm)) {
       // Expense had all its links removed
+      if (currentReconSource !== '') {
+        patch.reconSource = '';
+        changed = true;
+      }
       if (currentReconSourceId !== '') {
         patch.reconSourceId = '';
         changed = true;

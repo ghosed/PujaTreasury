@@ -75,6 +75,11 @@ export interface SyncPlan {
   tabName: AccountType;
   tabExists: boolean;
   needsHeader: boolean;
+  /** True when Row 1 has stray partial cells (e.g. H1:K1) with no A1:G1 header and no data rows, so Row 1 should be overwritten with SHEET_HEADERS */
+  writeHeaderAtRow1?: boolean;
+  descriptionColIndex?: number;
+  referenceColIndex?: number;
+  sourceColIndex?: number;
   needsTargetIdHeader?: boolean;
   targetIdColIndex?: number;
   needsIsReconHeader?: boolean;

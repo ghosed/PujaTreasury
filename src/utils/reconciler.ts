@@ -8,6 +8,7 @@ import {
   computeDerivedLedgerSyncPatches,
   computeExpenseAllocationMap,
   expenseRecordKey,
+  formatBankReconSource,
   formatIdList,
   fromCents,
   MULTIPLE_CATEGORY_LABEL,
@@ -32,6 +33,7 @@ export interface ReconciliationMatch {
   needsBankTargetIdUpdate: boolean;
   needsBankIsReconUpdate: boolean;
   needsBankCategoryUpdate: boolean;
+  needsExpenseReconSourceUpdate?: boolean;
   needsExpenseReconIdUpdate: boolean;
   needsExpenseIsReconUpdate: boolean;
   needsBankUpdate: boolean;
@@ -44,6 +46,8 @@ export interface ReconciliationMatch {
   resultingBankIsRecon?: 'Yes' | 'No';
   /** Derived Category value (single category or 'Multiple') for Bank_Ledger after applying this match */
   resultingBankCategory?: string;
+  /** Derived Recon Source value (e.g. 'Puja Bank', 'Regular Bank', 'Puja Bank, Regular Bank') */
+  resultingExpenseReconSource?: string;
   /** Full comma-separated Recon_Source_ID value for Expense_Ledger after applying this match */
   resultingExpenseReconId?: string;
   /** Derived Is_Recon value ('Yes' | 'No') for Expense_Ledger after applying this match */
@@ -271,6 +275,11 @@ export function findExpenseMatches(
       Boolean(expectedBankCategory) &&
       (bankEntry.tx.category ?? '').trim() !== expectedBankCategory;
 
+    const expectedExpReconSource = expSummary.derivedReconSource ?? '';
+    const needsExpenseReconSourceUpdate =
+      Boolean(expectedExpReconSource) &&
+      matchedExp.reconSource.trim() !== expectedExpReconSource;
+
     const expectedExpReconId = formatIdList(expSummary.partnerIds);
     const currentExpReconId = formatIdList(parseIdList(matchedExp.reconSourceId));
     const needsExpenseReconIdUpdate =
@@ -282,7 +291,7 @@ export function findExpenseMatches(
     const needsBankUpdate =
       needsBankTargetIdUpdate || needsBankIsReconUpdate || needsBankCategoryUpdate;
     const needsExpenseUpdate =
-      needsExpenseReconIdUpdate || needsExpenseIsReconUpdate;
+      needsExpenseReconSourceUpdate || needsExpenseReconIdUpdate || needsExpenseIsReconUpdate;
 
     if (!needsBankUpdate && !needsExpenseUpdate) {
       if (bankSummary.status === 'full' || expSummary.status === 'full') {
@@ -304,6 +313,9 @@ export function findExpenseMatches(
     } else {
       reasonParts.push('Linked pair');
     }
+    if (needsExpenseReconSourceUpdate) {
+      reasonParts.push(`Set Recon Source "${expectedExpReconSource}"`);
+    }
     if (needsBankIsReconUpdate || needsExpenseIsReconUpdate) {
       reasonParts.push(`Sync Is_Recon`);
     }
@@ -322,6 +334,7 @@ export function findExpenseMatches(
       needsBankTargetIdUpdate,
       needsBankIsReconUpdate,
       needsBankCategoryUpdate,
+      needsExpenseReconSourceUpdate,
       needsExpenseReconIdUpdate,
       needsExpenseIsReconUpdate,
       needsBankUpdate,
@@ -330,6 +343,7 @@ export function findExpenseMatches(
       resultingBankTargetId: expectedBankTargetId,
       resultingBankIsRecon: expectedBankIsRecon,
       resultingBankCategory: expectedBankCategory || undefined,
+      resultingExpenseReconSource: expectedExpReconSource || undefined,
       resultingExpenseReconId: expectedExpReconId,
       resultingExpenseIsRecon: expectedExpIsRecon,
     });
@@ -476,6 +490,13 @@ export function findExpenseMatches(
       (pair.bankEntry.tx.category ?? '').trim() !== resultingBankCategory;
     const needsBankIsReconUpdate = pair.bankEntry.tx.isRecon !== 'Yes';
 
+    const resultingExpenseReconSource = formatBankReconSource([
+      ...expSummary.links.map((l) => l.bankTab),
+      pair.bankEntry.tab,
+    ]);
+    const needsExpenseReconSourceUpdate =
+      pair.expense.reconSource.trim() !== resultingExpenseReconSource;
+
     const resultingExpenseReconId = formatIdList([
       ...expSummary.partnerIds,
       pair.bankEntry.tx.uniqueId,
@@ -493,6 +514,7 @@ export function findExpenseMatches(
       needsBankTargetIdUpdate: true,
       needsBankIsReconUpdate,
       needsBankCategoryUpdate,
+      needsExpenseReconSourceUpdate,
       needsExpenseReconIdUpdate: true,
       needsExpenseIsReconUpdate,
       needsBankUpdate: true,
@@ -501,6 +523,7 @@ export function findExpenseMatches(
       resultingBankTargetId,
       resultingBankIsRecon: 'Yes',
       resultingBankCategory: resultingBankCategory || undefined,
+      resultingExpenseReconSource,
       resultingExpenseReconId,
       resultingExpenseIsRecon: 'Yes',
     });
@@ -555,6 +578,7 @@ export interface LinkedBankFieldPatch {
 
 export interface LinkedExpenseFieldPatch {
   sheetRowNumber: number;
+  reconSource?: string;
   reconSourceId?: string;
   isRecon?: 'Yes' | 'No';
 }

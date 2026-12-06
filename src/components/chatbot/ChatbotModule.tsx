@@ -240,7 +240,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
         }
         if (q) {
           const hay =
-            `${row.expId} ${row.date} ${row.category} ${row.subCategory} ${row.description} ${row.status} ${row.puja} ${row.reconSourceId}`.toLowerCase();
+            `${row.expId} ${row.date} ${row.category} ${row.subCategory} ${row.description} ${row.status} ${row.puja} ${row.reconSource} ${row.reconSourceId}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -284,6 +284,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
         'Status',
         'Payment Mode',
         'Description',
+        'Recon Source',
         'Recon Source_ID',
       ];
       const rows = drilldownExpenses.map((r) => ({
@@ -297,6 +298,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
         Status: r.status,
         'Payment Mode': r.paymentMode,
         Description: r.description,
+        'Recon Source': r.reconSource,
         'Recon Source_ID': r.reconSourceId,
       }));
       exportRowsToCsv('chatbot-expense-slice.csv', cols, rows);

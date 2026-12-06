@@ -38,6 +38,7 @@ import {
   computeBankAllocationMap,
   computeExpenseAllocationMap,
   expenseRecordKey,
+  formatBankReconSource,
   fromCents,
   parseExactAmountQueryCents,
   RECON_PENNY_TOLERANCE_CENTS,
@@ -243,7 +244,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
     const missing: Array<{ tab: AccountType; columns: string[] }> = [];
     for (const tab of tabsToCheck) {
       const ledger = bankLedgers[tab];
-      if (!ledger.tabExists) continue;
+      if (!ledger.tabExists || !ledger.hasHeaderRow) continue;
       const cols: string[] = [];
       if (!ledger.hasTargetIdHeader) cols.push('Target ID');
       if (!ledger.hasIsReconHeader) cols.push('Is_Recon');
@@ -610,6 +611,10 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
           const expUpd: ExpenseReconUpdate = {
             sheetRowNumber: match.expense.sheetRowNumber,
           };
+          if (match.needsExpenseReconSourceUpdate) {
+            expUpd.reconSource =
+              match.resultingExpenseReconSource ?? formatBankReconSource([match.bankTab]);
+          }
           if (match.needsExpenseReconIdUpdate) {
             expUpd.reconSourceId = match.resultingExpenseReconId ?? match.bankTx.uniqueId;
           }
@@ -635,6 +640,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
         const needsHeaderInit =
           (scope === 'both' || scope === tab) &&
           ledger.tabExists &&
+          ledger.hasHeaderRow &&
           (!ledger.hasTargetIdHeader || !ledger.hasIsReconHeader || !ledger.hasCategoryHeader);
 
         if (updates.length > 0 || needsHeaderInit) {
@@ -763,8 +769,9 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
                 Record 1:1, 1:N, N:1, or M:N allocations in <strong>Recon_Links</strong> and sync{' '}
-                <strong>Target ID</strong>, <strong>Recon Source_ID</strong>,{' '}
-                <strong>Is_Recon</strong>, and <strong>Category</strong>.
+                <strong>Target ID</strong>, <strong>Recon Source</strong>,{' '}
+                <strong>Recon Source_ID</strong>, <strong>Is_Recon</strong>, and{' '}
+                <strong>Category</strong>.
               </p>
             </div>
           </div>
@@ -1149,6 +1156,15 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                                       </span>
                                     </div>
                                   )}
+                                  {m.needsExpenseReconSourceUpdate && (
+                                    <div>
+                                      Recon Source ←{' '}
+                                      <span className="text-slate-700">
+                                        {m.resultingExpenseReconSource ??
+                                          formatBankReconSource([m.bankTab])}
+                                      </span>
+                                    </div>
+                                  )}
                                   {m.needsExpenseReconIdUpdate && (
                                     <div>
                                       Recon Source_ID ←{' '}
@@ -1529,8 +1545,8 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-6 py-4">
           <p className="text-[11px] text-slate-500">
             {activeTab === 'auto'
-              ? 'Selected matches record links in Recon_Links and sync Target ID, Is_Recon, Category, and Recon Source_ID.'
-              : 'Each proposed leg creates a row in Recon_Links and updates Is_Recon (Yes only when remaining ≤ $0.01) & Bank Category ("Multiple" if mixed).'}
+              ? 'Selected matches record links in Recon_Links and sync Target ID, Is_Recon, Category, Recon Source, and Recon Source_ID.'
+              : 'Each proposed leg creates a row in Recon_Links and updates Is_Recon (Yes only when remaining ≤ $0.01), Recon Source, & Bank Category ("Multiple" if mixed).'}
           </p>
           <div className="flex items-center gap-3">
             <button

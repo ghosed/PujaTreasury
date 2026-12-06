@@ -168,6 +168,7 @@ async function sheetsFetch<T>(
 }
 
 export interface BankSheetColumnLayout {
+  hasHeaderRow?: boolean;
   descriptionColIndex?: number;
   referenceColIndex?: number;
   sourceColIndex?: number;
@@ -185,8 +186,124 @@ export interface BankSheetColumnLayout {
 export interface LoadedSheetLedger extends BankSheetColumnLayout {
   spreadsheetTitle: string;
   tabExists: boolean;
+  hasHeaderRow: boolean;
   transactions: NormalizedTransaction[];
   existingIds: Set<string>;
+}
+
+export interface InspectedBankSheetRows {
+  hasHeaderRow: boolean;
+  needsHeader: boolean;
+  writeHeaderAtRow1: boolean;
+  layout: BankSheetColumnLayout;
+  existingIds: Set<string>;
+}
+
+function isBankCoreHeaderRow(firstRow: Array<string | number>): boolean {
+  const c0 = normalizeHeader(String(firstRow[0] ?? ''));
+  const c1 = normalizeHeader(String(firstRow[1] ?? ''));
+  return (
+    c0 === 'uniquetransactionid' ||
+    c0 === 'uniqueid' ||
+    c0 === 'transactionid' ||
+    c1 === 'date'
+  );
+}
+
+/**
+ * Inspects raw rows from a Bank_Ledger tab (e.g. 'Puja' or 'Regular') to determine
+ * header state, column layout, and existing transaction IDs consistently across
+ * fetchSheetLedger and prepareSyncPlan.
+ */
+export function inspectBankSheetRows(
+  rows: Array<Array<string | number>>
+): InspectedBankSheetRows {
+  const defaultLayout: BankSheetColumnLayout = {
+    hasHeaderRow: false,
+    descriptionColIndex: 4,
+    referenceColIndex: 5,
+    sourceColIndex: 6,
+    hasTargetIdHeader: false,
+    targetIdColIndex: 7,
+    hasIsReconHeader: false,
+    isReconColIndex: 8,
+    hasCategoryHeader: false,
+    categoryColIndex: 9,
+    hasNotesHeader: false,
+    notesColIndex: 10,
+  };
+
+  const nonEmptyRows = rows.filter((row) =>
+    (row ?? []).some((cell) => String(cell ?? '').trim() !== '')
+  );
+  if (nonEmptyRows.length === 0) {
+    return {
+      hasHeaderRow: false,
+      needsHeader: true,
+      writeHeaderAtRow1: false,
+      layout: defaultLayout,
+      existingIds: new Set(),
+    };
+  }
+
+  const firstRow = rows[0] ?? [];
+  const hasHeaderRow = isBankCoreHeaderRow(firstRow);
+  const existingIds = new Set<string>();
+
+  if (hasHeaderRow) {
+    const resolved = resolveBankExtraColumns(firstRow);
+    for (let i = 1; i < rows.length; i++) {
+      const val = String(rows[i]?.[0] ?? '').trim();
+      if (val && !isBankCoreHeaderRow(rows[i] ?? [])) {
+        existingIds.add(val);
+      }
+    }
+    return {
+      hasHeaderRow: true,
+      needsHeader: false,
+      writeHeaderAtRow1: false,
+      layout: {
+        hasHeaderRow: true,
+        ...resolved,
+      },
+      existingIds,
+    };
+  }
+
+  // Row 1 does not contain a core header (A1..G1). Check if there are any data rows at all.
+  const hasAnyDataRows = rows.slice(1).some((row) =>
+    (row ?? []).some((cell) => String(cell ?? '').trim() !== '')
+  );
+  const firstRowCoreEmpty = firstRow
+    .slice(0, 7)
+    .every((cell) => String(cell ?? '').trim() === '');
+
+  // If Row 1 only has stray partial headers (e.g. H1:K1) and zero data rows, repair Row 1 cleanly via PUT.
+  if (!hasAnyDataRows && firstRowCoreEmpty) {
+    return {
+      hasHeaderRow: false,
+      needsHeader: true,
+      writeHeaderAtRow1: true,
+      layout: defaultLayout,
+      existingIds,
+    };
+  }
+
+  // Otherwise there are headerless data rows starting at Row 1; collect existing IDs from column A.
+  for (const row of rows) {
+    const val = String(row?.[0] ?? '').trim();
+    if (val) {
+      existingIds.add(val);
+    }
+  }
+
+  return {
+    hasHeaderRow: false,
+    needsHeader: false,
+    writeHeaderAtRow1: false,
+    layout: defaultLayout,
+    existingIds,
+  };
 }
 
 export async function fetchSheetLedger(
@@ -212,6 +329,7 @@ export async function fetchSheetLedger(
     return {
       spreadsheetTitle,
       tabExists: false,
+      hasHeaderRow: false,
       descriptionColIndex: 4,
       referenceColIndex: 5,
       sourceColIndex: 6,
@@ -238,30 +356,9 @@ export async function fetchSheetLedger(
   );
 
   const rows = valuesResp.values ?? [];
-  let hasHeaderRow = false;
-  let layout: BankSheetColumnLayout = {
-    descriptionColIndex: 4,
-    referenceColIndex: 5,
-    sourceColIndex: 6,
-    hasTargetIdHeader: false,
-    targetIdColIndex: 7,
-    hasIsReconHeader: false,
-    isReconColIndex: 8,
-    hasCategoryHeader: false,
-    categoryColIndex: 9,
-    hasNotesHeader: false,
-    notesColIndex: 10,
-  };
-
-  if (rows.length > 0) {
-    const firstRow = rows[0] ?? [];
-    const c0 = normalizeHeader(String(firstRow[0] ?? ''));
-    const c1 = normalizeHeader(String(firstRow[1] ?? ''));
-    if (c0 === 'uniquetransactionid' || c1 === 'date') {
-      hasHeaderRow = true;
-      layout = resolveBankExtraColumns(firstRow);
-    }
-  }
+  const inspected = inspectBankSheetRows(rows);
+  const hasHeaderRow = inspected.hasHeaderRow;
+  const layout = inspected.layout;
 
   for (let i = hasHeaderRow ? 1 : 0; i < rows.length; i++) {
     const row = rows[i];
@@ -345,6 +442,7 @@ export async function fetchSheetLedger(
     spreadsheetTitle,
     tabExists: true,
     ...layout,
+    hasHeaderRow,
     transactions,
     existingIds,
   };
@@ -367,9 +465,14 @@ export async function prepareSyncPlan(
   const existingTabs = meta.sheets?.map((s) => s.properties?.title).filter(Boolean) ?? [];
   const tabExists = existingTabs.includes(tabName);
 
-  const existingIds = new Set<string>();
+  let existingIds = new Set<string>();
   let needsHeader = true;
+  let writeHeaderAtRow1 = false;
   let layout: BankSheetColumnLayout = {
+    hasHeaderRow: false,
+    descriptionColIndex: 4,
+    referenceColIndex: 5,
+    sourceColIndex: 6,
     hasTargetIdHeader: false,
     targetIdColIndex: 7,
     hasIsReconHeader: false,
@@ -391,21 +494,11 @@ export async function prepareSyncPlan(
     );
 
     const rows = valuesResp.values ?? [];
-    if (rows.length > 0 && rows[0]?.[0]?.trim()) {
-      const firstCell = normalizeHeader(rows[0][0]);
-      needsHeader = firstCell !== 'uniquetransactionid';
-
-      if (!needsHeader) {
-        layout = resolveBankExtraColumns(rows[0]);
-      }
-
-      for (const row of rows) {
-        const val = row[0]?.trim();
-        if (val && normalizeHeader(val) !== 'uniquetransactionid') {
-          existingIds.add(val);
-        }
-      }
-    }
+    const inspected = inspectBankSheetRows(rows);
+    needsHeader = inspected.needsHeader;
+    writeHeaderAtRow1 = inspected.writeHeaderAtRow1;
+    layout = inspected.layout;
+    existingIds = inspected.existingIds;
   }
 
   const unresolvedFlaggedCount = transactions.filter(
@@ -434,6 +527,10 @@ export async function prepareSyncPlan(
       tabName,
       tabExists,
       needsHeader,
+      writeHeaderAtRow1,
+      descriptionColIndex: layout.descriptionColIndex ?? 4,
+      referenceColIndex: layout.referenceColIndex ?? 5,
+      sourceColIndex: layout.sourceColIndex ?? 6,
       needsTargetIdHeader: !needsHeader && !layout.hasTargetIdHeader,
       targetIdColIndex: layout.targetIdColIndex,
       needsIsReconHeader: !needsHeader && !layout.hasIsReconHeader,
@@ -460,6 +557,10 @@ export async function executeSyncPlan(
     tabName,
     tabExists,
     needsHeader,
+    writeHeaderAtRow1 = false,
+    descriptionColIndex = 4,
+    referenceColIndex = 5,
+    sourceColIndex = 6,
     needsTargetIdHeader,
     targetIdColIndex = 7,
     needsIsReconHeader,
@@ -471,6 +572,8 @@ export async function executeSyncPlan(
     toAppend,
     skippedAlreadySynced,
   } = plan;
+
+  const safeTab = `'${tabName.replace(/'/g, "''")}'`;
 
   if (!tabExists) {
     await sheetsFetch(
@@ -493,11 +596,24 @@ export async function executeSyncPlan(
         }),
       }
     );
+  } else if (needsHeader && writeHeaderAtRow1) {
+    const headerRange = encodeURIComponent(`${safeTab}!A1:${colIndexToA1(SHEET_HEADERS.length - 1)}1`);
+    await sheetsFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values/${headerRange}?valueInputOption=USER_ENTERED`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          values: [[...SHEET_HEADERS]],
+        }),
+      }
+    );
   } else if (
     !needsHeader &&
     (needsTargetIdHeader || needsIsReconHeader || needsCategoryHeader || needsNotesHeader)
   ) {
-    const safeTab = `'${tabName.replace(/'/g, "''")}'`;
     const headerData: Array<{ range: string; values: string[][] }> = [];
     if (needsTargetIdHeader) {
       headerData.push({
@@ -542,30 +658,32 @@ export async function executeSyncPlan(
   }
 
   const maxColIdx = Math.max(
+    descriptionColIndex,
+    referenceColIndex,
+    sourceColIndex,
     targetIdColIndex,
     isReconColIndex,
     categoryColIndex,
     notesColIndex
   );
   const rowsToWrite: Array<Array<string | number>> = [];
-  if (needsHeader) {
+  if (needsHeader && !writeHeaderAtRow1) {
     rowsToWrite.push([...SHEET_HEADERS]);
   }
 
   for (const tx of toAppend) {
     const safeReference = tx.referenceNumber ? `'${tx.referenceNumber}` : '';
-    const row: Array<string | number> = [
-      tx.uniqueId,
-      tx.date,
-      tx.amount,
-      tx.transactionType,
-      tx.description,
-      safeReference,
-      tx.source,
-    ];
+    const row: Array<string | number> = [];
     while (row.length <= maxColIdx) {
       row.push('');
     }
+    row[0] = tx.uniqueId;
+    row[1] = tx.date;
+    row[2] = tx.amount;
+    row[3] = tx.transactionType;
+    row[descriptionColIndex] = tx.description;
+    row[referenceColIndex] = safeReference;
+    row[sourceColIndex] = tx.source;
     row[targetIdColIndex] = tx.targetId ?? '';
     row[isReconColIndex] = tx.isRecon ?? 'No';
     row[categoryColIndex] = normalizeBankExpenseCategory(tx.transactionType, tx.category);

@@ -1009,6 +1009,7 @@ export async function batchUpdateExpenseNotes(
 
 export interface ExpenseReconUpdate {
   sheetRowNumber: number;
+  reconSource?: string;
   reconSourceId?: string;
   isRecon?: 'Yes' | 'No';
 }
@@ -1021,11 +1022,27 @@ export async function batchUpdateExpenseReconIds(
   if (updates.length === 0 && meta.hasIsReconHeader) return 0;
 
   const fieldIdx = buildColumnFieldMap(meta.columnHeaders);
+  const usedCols = new Set<number>(Array.from(fieldIdx.values()));
+  const allocCol = (minIdx: number): number => {
+    let idx = Math.max(meta.columnHeaders.length, minIdx);
+    while (usedCols.has(idx)) idx++;
+    usedCols.add(idx);
+    return idx;
+  };
+
+  let reconSourceColIndex = fieldIdx.get('reconSource');
+  let ensureReconSourceHeader = false;
+  const hasReconSourceUpdates = updates.some((u) => u.reconSource !== undefined);
+  if (reconSourceColIndex === undefined && hasReconSourceUpdates) {
+    reconSourceColIndex = allocCol(9);
+    ensureReconSourceHeader = !meta.needsHeader;
+  }
+
   let reconIdColIndex = fieldIdx.get('reconSourceId');
   let ensureReconIdHeader = false;
 
   if (reconIdColIndex === undefined) {
-    reconIdColIndex = Math.max(meta.columnHeaders.length, 10);
+    reconIdColIndex = allocCol(10);
     ensureReconIdHeader = !meta.needsHeader;
   }
 
@@ -1034,17 +1051,26 @@ export async function batchUpdateExpenseReconIds(
   if (isReconColIndex === undefined) {
     isReconColIndex = Math.max(
       meta.isReconColIndex,
-      reconIdColIndex === meta.isReconColIndex ? reconIdColIndex + 1 : meta.isReconColIndex,
+      usedCols.has(meta.isReconColIndex) ? allocCol(11) : meta.isReconColIndex,
       11
     );
+    usedCols.add(isReconColIndex);
     ensureIsReconHeader = !meta.needsHeader;
   }
 
+  const reconSourceColA1 =
+    reconSourceColIndex !== undefined ? colIndexToA1(reconSourceColIndex) : null;
   const reconColA1 = colIndexToA1(reconIdColIndex);
   const isReconColA1 = colIndexToA1(isReconColIndex);
   const safeTab = `'${meta.ledgerTabName.replace(/'/g, "''")}'`;
   const data: Array<{ range: string; values: string[][] }> = [];
 
+  if (ensureReconSourceHeader && reconSourceColA1) {
+    data.push({
+      range: `${safeTab}!${reconSourceColA1}1`,
+      values: [['Recon Source']],
+    });
+  }
   if (ensureReconIdHeader) {
     data.push({
       range: `${safeTab}!${reconColA1}1`,
@@ -1062,6 +1088,13 @@ export async function batchUpdateExpenseReconIds(
   for (const upd of updates) {
     if (!upd.sheetRowNumber || upd.sheetRowNumber < 1) continue;
     let touched = false;
+    if (upd.reconSource !== undefined && reconSourceColA1) {
+      data.push({
+        range: `${safeTab}!${reconSourceColA1}${upd.sheetRowNumber}`,
+        values: [[upd.reconSource]],
+      });
+      touched = true;
+    }
     if (upd.reconSourceId !== undefined) {
       data.push({
         range: `${safeTab}!${reconColA1}${upd.sheetRowNumber}`,

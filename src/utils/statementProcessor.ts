@@ -191,8 +191,8 @@ export function extractReferenceNumber(
     }
   }
 
-  // 2. Descriptions ending with "CARD 7574" or "CARD 9130": use the 16 characters preceding it
-  const cardEndMatch = trimmedDesc.match(/^(.*?)\s*\bCARD\s*(?:7574|9130)\s*$/i);
+  // 2. Descriptions ending with "CARD ####" (e.g., CARD 7574, CARD 9130, CARD 9639, CARD 8654): use the 16 characters preceding it
+  const cardEndMatch = trimmedDesc.match(/^(.*?)\s*\bCARD\s*\d{4}\s*$/i);
   if (cardEndMatch) {
     const prefix = cardEndMatch[1].trimEnd();
     const ref16 = prefix.length >= 16 ? prefix.slice(-16).trim() : prefix.trim();
@@ -256,7 +256,7 @@ export function extractReferenceNumber(
   return '';
 }
 
-const SOURCE_RULES: Array<{ label: string; pattern: RegExp }> = [
+const HIGH_PRIORITY_SOURCE_RULES: Array<{ label: string; pattern: RegExp }> = [
   { label: 'Zelle', pattern: /\bzelle\b/i },
   { label: 'Stripe', pattern: /\bstripe\b/i },
   { label: 'SumUp', pattern: /\bsumup\b|\bsum\s+up\b/i },
@@ -267,8 +267,9 @@ const SOURCE_RULES: Array<{ label: string; pattern: RegExp }> = [
     pattern: /\bonline\s+(?:banking\s+)?transfer\b|\baccount\s+transfer\b/i,
   },
   { label: 'Deposit', pattern: /\bedeposit\b|\bmobile\s*(?:check\s*)?dep(?:osit)?\b/i },
-  { label: 'CARD9130', pattern: /\bcard\s*9130\b/i },
-  { label: 'CARD7574', pattern: /\bcard\s*7574\b/i },
+];
+
+const FALLBACK_SOURCE_RULES: Array<{ label: string; pattern: RegExp }> = [
   { label: 'Cash', pattern: /\bcash\b/i },
   { label: 'Check', pattern: /\bcheck\b/i },
   {
@@ -282,7 +283,19 @@ const SOURCE_RULES: Array<{ label: string; pattern: RegExp }> = [
 ];
 
 export function categorizeSource(description: string): string {
-  for (const rule of SOURCE_RULES) {
+  for (const rule of HIGH_PRIORITY_SOURCE_RULES) {
+    if (rule.pattern.test(description)) {
+      return rule.label;
+    }
+  }
+
+  // Match any 4-digit debit/credit card suffix (e.g., CARD 9130, CARD 7574, CARD 9639, CARD 8654)
+  const cardMatch = description.match(/\bcard\s*(\d{4})\b/i);
+  if (cardMatch) {
+    return `CARD${cardMatch[1]}`;
+  }
+
+  for (const rule of FALLBACK_SOURCE_RULES) {
     if (rule.pattern.test(description)) {
       return rule.label;
     }
@@ -303,8 +316,8 @@ export function extractCardVendorName(description: string): string {
   if (!authMatch) return '';
 
   let vendor = authMatch[1].trim();
-  // Remove trailing "CARD 9130" or "CARD 7574"
-  vendor = vendor.replace(/\s+CARD\s*(?:9130|7574)\s*$/i, '').trim();
+  // Remove trailing "CARD ####" (e.g., CARD 9130, CARD 7574, CARD 9639, CARD 8654)
+  vendor = vendor.replace(/\s+CARD\s*\d{4}\s*$/i, '').trim();
   // Remove trailing card transaction ID (e.g., S466310066835954, P586269825040169)
   vendor = vendor.replace(/\s+(?:[A-Z]\d{8,}[A-Z0-9]*|(?=[A-Z0-9]*\d{6,})[A-Z0-9]{12,})\s*$/i, '').trim();
 
@@ -331,7 +344,7 @@ export function extractNotes(description: string, sourceHint?: string): string {
   }
 
   const effectiveSource = (sourceHint ?? categorizeSource(description)).trim().toUpperCase();
-  if (effectiveSource === 'CARD9130' || effectiveSource === 'CARD7574') {
+  if (/^CARD\d{4}$/i.test(effectiveSource)) {
     return extractCardVendorName(description);
   }
 
@@ -726,7 +739,7 @@ export function findBankRuleBackfillUpdates(
         changed = true;
       }
 
-      // 2. Notes: Amazon, Home Depot, or Vendor Name for CARD9130 / CARD7574
+      // 2. Notes: Amazon, Home Depot, or Vendor Name for debit cards (CARD####)
       const expectedNote = extractNotes(effectiveDesc, nextSource);
       const currentNotes = (tx.notes ?? '').trim();
       const hasProtectedVendorNote = /\bamazon\b|home\s*depot/i.test(currentNotes);
@@ -735,7 +748,7 @@ export function findBankRuleBackfillUpdates(
         changed = true;
       }
 
-      // 3. Reference # rules: WT/WIRE TRN, Direct Pay Tran ID, ending CARD 7574/9130, Branch/Store Deposit, Mobile Deposit Ref Number
+      // 3. Reference # rules: WT/WIRE TRN, Direct Pay Tran ID, ending CARD ####, Branch/Store Deposit, Mobile Deposit Ref Number
       const isWire = !isCheckTx && /\b(?:wt|wire|fedwire)\b/i.test(`${nextSource} ${desc}`);
       const hasTrn = /\bTRN\s*(?:NO\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})\b/i.test(desc);
       const isDirectPay =
@@ -743,7 +756,7 @@ export function findBankRuleBackfillUpdates(
         (/direct\s*pay[-\s]*payment|\bdirect\s*pay\b/i.test(desc) ||
           /direct\s*pay/i.test(nextSource));
       const hasDirectPayTranId = isDirectPay && Boolean(extractDirectPayTranId(desc));
-      const endsWithCard = !isCheckTx && /\bCARD\s*(?:7574|9130)\s*$/i.test(desc);
+      const endsWithCard = !isCheckTx && /\bCARD\s*\d{4}\s*$/i.test(desc);
       const isDeposit =
         !isCheckTx &&
         (/\b(?:edeposit|mobile\s*(?:check\s*)?dep(?:osit)?|deposit|counter\s*credit)\b/i.test(

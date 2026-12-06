@@ -155,6 +155,7 @@ test('Legacy 1:1 regression: unlinked exact match and backfill work identically 
     amount: 75,
     date: '2026-10-07',
     category: 'Maintenance',
+    reconSource: 'Regular Bank',
     reconSourceId: 'B-300',
     isRecon: 'Yes',
     sheetRowNumber: 10,
@@ -176,6 +177,7 @@ test('Legacy 1:1 regression: unlinked exact match and backfill work identically 
   assert.equal(match1.resultingBankTargetId, 'EXP-100');
   assert.equal(match1.resultingBankIsRecon, 'Yes');
   assert.equal(match1.resultingBankCategory, 'Kitchen');
+  assert.equal(match1.resultingExpenseReconSource, 'Regular Bank');
   assert.equal(match1.resultingExpenseReconId, 'B-100');
   assert.equal(match1.resultingExpenseIsRecon, 'Yes');
 
@@ -190,6 +192,7 @@ test('Legacy 1:1 regression: unlinked exact match and backfill work identically 
   assert.equal(syncPlan.expenseUpdates.length, 1);
   assert.deepEqual(syncPlan.expenseUpdates[0], {
     sheetRowNumber: 9,
+    reconSource: 'Regular Bank',
     reconSourceId: 'B-200',
     isRecon: 'Yes',
   });
@@ -298,8 +301,18 @@ test('Example 1 (1:N): Bank 243A274AFA37A854 ($408.50) linked to Expenses 179409
     },
   ]);
   assert.deepEqual(syncPatches.expenseUpdates, [
-    { sheetRowNumber: 20, reconSourceId: '243A274AFA37A854', isRecon: 'Yes' },
-    { sheetRowNumber: 21, reconSourceId: '243A274AFA37A854', isRecon: 'Yes' },
+    {
+      sheetRowNumber: 20,
+      reconSource: 'Regular Bank',
+      reconSourceId: '243A274AFA37A854',
+      isRecon: 'Yes',
+    },
+    {
+      sheetRowNumber: 21,
+      reconSource: 'Regular Bank',
+      reconSourceId: '243A274AFA37A854',
+      isRecon: 'Yes',
+    },
   ]);
 
   // 4) Same-category 1:N should keep single category instead of "Multiple"
@@ -331,11 +344,13 @@ test('Example 1 (1:N): Bank 243A274AFA37A854 ($408.50) linked to Expenses 179409
   });
   const syncedExpA = makeExpense({
     ...expA,
+    reconSource: 'Regular Bank',
     reconSourceId: '243A274AFA37A854',
     isRecon: 'Yes',
   });
   const syncedExpB = makeExpense({
     ...expB,
+    reconSource: 'Regular Bank',
     reconSourceId: '243A274AFA37A854',
     isRecon: 'Yes',
   });
@@ -357,7 +372,7 @@ test('Example 1 (1:N): Bank 243A274AFA37A854 ($408.50) linked to Expenses 179409
     },
   ]);
   assert.deepEqual(revertPatches.expenseUpdates, [
-    { sheetRowNumber: 21, reconSourceId: '', isRecon: 'No' },
+    { sheetRowNumber: 21, reconSource: '', reconSourceId: '', isRecon: 'No' },
   ]);
 
   // Removing all links clears Target_ID, sets Is_Recon = No, and reverts "Multiple" Expense to "Uncategorized"
@@ -461,6 +476,7 @@ test('Example 2 (N:1): Expense 1794280766 ($1,050.00) paid via 3 Bank Checks ($3
   );
   assert.ok(chk3Match);
   assert.equal(chk3Match.matchedAmount, 350);
+  assert.equal(chk3Match.resultingExpenseReconSource, 'Puja Bank, Regular Bank');
   assert.equal(
     chk3Match.resultingExpenseReconId,
     'A8A3DB888E6FCCA4, 3A4D718D7308CD87, 5D06E77803FA7083'
@@ -501,6 +517,7 @@ test('Example 2 (N:1): Expense 1794280766 ($1,050.00) paid via 3 Bank Checks ($3
   assert.deepEqual(syncPatches.expenseUpdates, [
     {
       sheetRowNumber: 30,
+      reconSource: 'Puja Bank, Regular Bank',
       reconSourceId: 'A8A3DB888E6FCCA4, 3A4D718D7308CD87, 5D06E77803FA7083',
       isRecon: 'Yes',
     },
@@ -533,6 +550,7 @@ test('Example 2 (N:1): Expense 1794280766 ($1,050.00) paid via 3 Bank Checks ($3
     [
       makeExpense({
         ...expense,
+        reconSource: 'Puja Bank, Regular Bank',
         reconSourceId: 'A8A3DB888E6FCCA4, 3A4D718D7308CD87, 5D06E77803FA7083',
         isRecon: 'Yes',
       }),
@@ -772,6 +790,7 @@ test('Phase 3 Workbench FIFO proposals & legacy virtual link materialization', (
   });
   const legacyExpA = makeExpense({
     ...expA,
+    reconSource: 'Regular Bank',
     reconSourceId: '243A274AFA37A854',
     isRecon: 'Yes',
   });
@@ -824,6 +843,7 @@ test('Phase 3 Workbench FIFO proposals & legacy virtual link materialization', (
   assert.deepEqual(unlinkLegacyPlan.expenseUpdates, [
     {
       sheetRowNumber: 20,
+      reconSource: '',
       reconSourceId: '',
       isRecon: 'No',
     },
@@ -888,6 +908,7 @@ test('Phase 3 step-by-step N:1 commits and partial unlink on Example 2', () => {
     [
       makeExpense({
         ...expense,
+        reconSource: 'Puja Bank, Regular Bank',
         reconSourceId: 'A8A3DB888E6FCCA4, 3A4D718D7308CD87',
         isRecon: 'No',
       }),
@@ -903,8 +924,10 @@ test('Phase 3 step-by-step N:1 commits and partial unlink on Example 2', () => {
   ]);
 
   // Now unlink Check 2 (Puja sheetRowNumber 11 in Recon_Links) -> reverts Expense Is_Recon back to No
+  // and narrows Recon Source from "Puja Bank, Regular Bank" to "Regular Bank"
   const syncedExpense = makeExpense({
     ...expense,
+    reconSource: 'Puja Bank, Regular Bank',
     reconSourceId: 'A8A3DB888E6FCCA4, 3A4D718D7308CD87, 5D06E77803FA7083',
     isRecon: 'Yes',
   });
@@ -928,6 +951,7 @@ test('Phase 3 step-by-step N:1 commits and partial unlink on Example 2', () => {
   assert.deepEqual(unlinkPlan.expenseUpdates, [
     {
       sheetRowNumber: 30,
+      reconSource: 'Regular Bank',
       reconSourceId: 'A8A3DB888E6FCCA4, 5D06E77803FA7083',
       isRecon: 'No',
     },

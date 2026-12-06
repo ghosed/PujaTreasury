@@ -368,21 +368,36 @@ export const ExpenseLedgerGrid: React.FC<ExpenseLedgerGridProps> = ({
                     </div>
                   </td>
                   <td className="max-w-[180px] py-2 pl-2 pr-3">
-                    <div className="truncate text-slate-700" title={rec.reconSource}>
-                      {rec.reconSource || '—'}
-                    </div>
-                    {(rec.reconSourceId ||
-                      (allocationMap?.get(expenseRecordKey(rec))?.links.length ?? 0) > 0) && (
-                      <div className="mt-0.5">
-                        <ReconLinkCell
-                          summary={allocationMap?.get(expenseRecordKey(rec))}
-                          fallbackId={rec.reconSourceId}
-                          partnerLabel="Bank Unique_ID"
-                          linkDirection="to-bank"
-                          emptyLabel=""
-                        />
-                      </div>
-                    )}
+                    {(() => {
+                      const allocSummary = allocationMap?.get(expenseRecordKey(rec));
+                      const displayReconSource =
+                        rec.reconSource.trim() || allocSummary?.derivedReconSource || '';
+                      return (
+                        <>
+                          <div
+                            className={`truncate ${
+                              displayReconSource
+                                ? 'font-medium text-slate-700'
+                                : 'text-slate-400'
+                            }`}
+                            title={displayReconSource || undefined}
+                          >
+                            {displayReconSource || '—'}
+                          </div>
+                          {(rec.reconSourceId || (allocSummary?.links.length ?? 0) > 0) && (
+                            <div className="mt-0.5">
+                              <ReconLinkCell
+                                summary={allocSummary}
+                                fallbackId={rec.reconSourceId}
+                                partnerLabel="Bank Unique_ID"
+                                linkDirection="to-bank"
+                                emptyLabel=""
+                              />
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                   </td>
                 </tr>
               );

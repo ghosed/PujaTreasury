@@ -145,13 +145,15 @@ export const ExpenseEntryModal: React.FC<ExpenseEntryModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, mode, initialRecord?.expId]);
 
-  // Keep Recon_Source_ID & Is_Recon synced when live link/unlink actions update allocationSummary
+  // Keep Recon_Source, Recon_Source_ID & Is_Recon synced when live link/unlink actions update allocationSummary
   useEffect(() => {
     if (!isOpen || mode !== 'edit' || !initialRecord) return;
     if (allocationSummary && allocationSummary.links.length > 0) {
+      setReconSource(allocationSummary.derivedReconSource ?? initialRecord.reconSource);
       setReconSourceId(allocationSummary.partnerIds.join(', '));
       setIsRecon(allocationSummary.derivedIsRecon);
     } else {
+      setReconSource(initialRecord.reconSource);
       setReconSourceId(initialRecord.reconSourceId);
       setIsRecon(initialRecord.isRecon === 'Yes' ? 'Yes' : 'No');
     }
@@ -949,14 +951,20 @@ export const ExpenseEntryModal: React.FC<ExpenseEntryModalProps> = ({
               <div>
                 <label htmlFor="exp-recon-src" className="block text-xs font-medium text-slate-700">
                   Recon Source
+                  {hasManagedLinks && (
+                    <span className="ml-1.5 font-normal text-slate-500">
+                      (Synced from Linked Payments)
+                    </span>
+                  )}
                 </label>
                 <input
                   id="exp-recon-src"
                   type="text"
                   value={reconSource}
                   onChange={(e) => setReconSource(e.target.value)}
-                  placeholder="Optional reconciliation source"
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+                  disabled={hasManagedLinks}
+                  placeholder="Optional reconciliation source (e.g. Puja Bank, Regular Bank)"
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none disabled:bg-slate-100 disabled:text-slate-600"
                 />
               </div>
 

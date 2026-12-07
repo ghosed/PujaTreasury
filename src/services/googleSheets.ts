@@ -1,16 +1,16 @@
-import {
+import type {
   AccountType,
   NormalizedTransaction,
   SyncPlan,
   SyncResult,
   TransactionType,
-} from '../types/statement';
+} from '../types/statement.ts';
 import {
   categorizeSource,
   normalizeBankExpenseCategory,
   normalizeDate,
   parseSignedAmount,
-} from '../utils/statementProcessor';
+} from '../utils/statementProcessor.ts';
 
 export const TARGET_SPREADSHEET_ID = '14lgrbcSnwPGu1nJei2_ndru9Qp0HzQwNR4mhUX6xY7s';
 

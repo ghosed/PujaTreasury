@@ -1,11 +1,11 @@
-import {
+import type {
   CategoryBudgetRecord,
   ExpenseLookups,
   ExpenseRecord,
   ExpenseSheetMeta,
-} from '../types/expense';
-import { SheetsApiError } from './googleSheets';
-import { normalizeDate, parseSignedAmount } from '../utils/statementProcessor';
+} from '../types/expense.ts';
+import { SheetsApiError } from './googleSheets.ts';
+import { normalizeDate, parseSignedAmount } from '../utils/statementProcessor.ts';
 
 export const EXPENSE_SPREADSHEET_ID = '1cHUFKpyeZNhBuHFx8R2OSZhA9br4Oc1-DNq0w_IgP2k';
 

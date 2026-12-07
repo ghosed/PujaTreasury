@@ -1,10 +1,12 @@
 import { ChatApiRequest, ChatApiResponse } from '../types/chatbot';
+import { getAuthHeaders } from './authApi';
 
 export async function sendChatQuery(payload: ChatApiRequest): Promise<ChatApiResponse> {
   const res = await fetch('/api/chat/message', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...getAuthHeaders(),
     },
     body: JSON.stringify(payload),
   });

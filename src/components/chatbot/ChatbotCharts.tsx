@@ -172,7 +172,10 @@ const ComparativeCategoryTooltip: React.FC<{
       <div className="font-semibold text-slate-900">{item.category}</div>
       <div className="mt-1.5 space-y-1 font-mono tabular-nums">
         <div className="flex items-center justify-between gap-5">
-          <span className="font-sans text-slate-600">Budget</span>
+          <span className="flex items-center gap-1.5 font-sans text-slate-600">
+            <span className="inline-block h-2 w-2 rounded-xs bg-[#2563eb]" />
+            Budget
+          </span>
           <span className="font-medium text-slate-900">{formatUsd(item.budgetUsd)}</span>
         </div>
         <div className="flex items-center justify-between gap-5">
@@ -187,7 +190,7 @@ const ComparativeCategoryTooltip: React.FC<{
         </div>
         <div className="flex items-center justify-between gap-5 border-t border-slate-100 pt-1">
           <span className="flex items-center gap-1.5 font-sans text-slate-600">
-            <span className="inline-block h-2 w-2 rounded-xs bg-[#0f766e]" />
+            <span className="inline-block h-2 w-2 rounded-xs bg-[#dc2626]" />
             Expense Ledger ({item.count})
           </span>
           <span className="font-medium text-slate-900">{formatUsd(item.totalUsd)}</span>
@@ -246,7 +249,7 @@ export const CategoryBreakdownChart: React.FC<{
     );
   }
 
-  const chartHeight = Math.max(265, items.length * 40 + 56);
+  const chartHeight = Math.max(280, items.length * 48 + 56);
   const tableBudgetCents = items.reduce((sum, item) => sum + item.budgetCents, 0);
   const tableBudgetUsd = Math.round(tableBudgetCents) / 100;
   const tableExpenseCents = items.reduce((sum, item) => sum + item.totalCents, 0);
@@ -409,9 +412,33 @@ export const CategoryBreakdownChart: React.FC<{
                 <Tooltip content={<ComparativeCategoryTooltip />} cursor={{ fill: '#f8fafc' }} />
                 <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '6px' }} />
                 <Bar
+                  dataKey="budgetUsd"
+                  name="Budget"
+                  fill="#2563eb"
+                  radius={[0, 3, 3, 0]}
+                  className="cursor-pointer"
+                  onClick={(_entry, index) => {
+                    const item = items[index];
+                    if (item?.category) onSelectCategory(item.category);
+                  }}
+                >
+                  {items.map((item) => {
+                    const isDimmed =
+                      Boolean(selectedCategory) &&
+                      selectedCategory?.toLowerCase() !== item.category.toLowerCase();
+                    return (
+                      <Cell
+                        key={`budget-${item.category}`}
+                        fill="#2563eb"
+                        fillOpacity={isDimmed ? 0.35 : 1}
+                      />
+                    );
+                  })}
+                </Bar>
+                <Bar
                   dataKey="totalUsd"
                   name="Expense Ledger"
-                  fill="#0f766e"
+                  fill="#dc2626"
                   radius={[0, 3, 3, 0]}
                   className="cursor-pointer"
                   onClick={(_entry, index) => {
@@ -426,7 +453,7 @@ export const CategoryBreakdownChart: React.FC<{
                     return (
                       <Cell
                         key={`exp-${item.category}`}
-                        fill="#0f766e"
+                        fill="#dc2626"
                         fillOpacity={isDimmed ? 0.35 : 1}
                       />
                     );
@@ -468,6 +495,7 @@ export const CategoryBreakdownChart: React.FC<{
             {tableBudgetCents > 0 && (
               <>
                 <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#2563eb]" />
                   <span className="text-slate-600">Budget Total:</span>
                   <span className="font-mono font-semibold tabular-nums text-slate-900">
                     {formatUsd(tableBudgetUsd)}
@@ -486,7 +514,7 @@ export const CategoryBreakdownChart: React.FC<{
               </>
             )}
             <div className="flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#0f766e]" />
+              <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#dc2626]" />
               <span className="text-slate-600">Expense Ledger Total:</span>
               <span className="font-mono font-semibold tabular-nums text-slate-900">
                 {formatUsd(expenseLedgerTotalUsd)}

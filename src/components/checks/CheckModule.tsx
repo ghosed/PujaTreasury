@@ -34,6 +34,7 @@ import {
 } from '../../utils/checkProcessor';
 import { categorizeChecksHybrid } from '../../utils/checkCategorizer';
 import { parseExactAmountQueryCents, toCents } from '../../utils/reconAllocations';
+import { getAuthHeaders } from '../../services/authApi';
 import {
   batchUpdateCheckCategories,
   batchUpdateCheckUniqueIds,
@@ -273,6 +274,7 @@ export const CheckModule: React.FC<CheckModuleProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...getAuthHeaders(),
         },
         body: JSON.stringify({
           fileName: file.name,

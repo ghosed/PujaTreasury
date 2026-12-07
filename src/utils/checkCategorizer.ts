@@ -6,6 +6,7 @@ import {
   CheckRecord,
   CheckTransactionType,
 } from '../types/check';
+import { getAuthHeaders } from '../services/authApi';
 
 export const GOLD_CHECK_CATEGORY_EXAMPLES: CheckCategorizeHistoricalExample[] = [
   {
@@ -413,7 +414,10 @@ export async function categorizeChecksHybrid(params: {
 
   const resp = await fetch('/api/checks/categorize', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
     body: JSON.stringify({
       checks: unresolvedForLlm,
       expenseCategories: Array.from(expenseMap.values()),

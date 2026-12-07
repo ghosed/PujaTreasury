@@ -5,6 +5,7 @@ import {
   AmazonCategorizeSuggestion,
   AmazonOrderRecord,
 } from '../types/amazon';
+import { getAuthHeaders } from '../services/authApi';
 
 function normalizeText(value: string): string {
   return value
@@ -249,7 +250,10 @@ export async function categorizeAmazonHybrid(params: {
 
   const resp = await fetch('/api/amazon/categorize', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
     body: JSON.stringify({
       items: unresolvedForLlm,
       expenseCategories: Array.from(allowedMap.values()),

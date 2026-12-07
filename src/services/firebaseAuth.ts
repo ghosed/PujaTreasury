@@ -11,7 +11,11 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'];
+export const SCOPES = [
+  'https://www.googleapis.com/auth/spreadsheets',
+  'email',
+  'profile',
+];
 
 const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {

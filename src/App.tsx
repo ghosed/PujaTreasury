@@ -56,7 +56,13 @@ import {
   SheetsApiError,
   TARGET_SPREADSHEET_ID,
 } from './services/googleSheets';
-import { GoogleSignInButton } from './components/GoogleSignInButton';
+import { AuthGate } from './components/AuthGate';
+import {
+  clearSessionToken,
+  logoutSession,
+  verifyGoogleAdminSession,
+} from './services/authApi';
+import type { AuthSessionResponse, AuthSessionUser } from './types/auth';
 import { ColumnMappingModal } from './components/ColumnMappingModal';
 import { SyncConfirmModal } from './components/SyncConfirmModal';
 import { TransactionGrid } from './components/TransactionGrid';
@@ -131,10 +137,21 @@ export default function App() {
   // Active Workspace Module
   const [activeModule, setActiveModule] = useState<ActiveModule>('statements');
 
-  // Auth state (token strictly cached in memory inside firebaseAuth.ts)
+  // Auth & RBAC state (tokens strictly cached in JS memory)
   const [user, setUser] = useState<User | null>(null);
+  const [sessionUser, setSessionUser] = useState<AuthSessionUser | null>(null);
+  const sessionUserRef = useRef<AuthSessionUser | null>(null);
   const [needsAuth, setNeedsAuth] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const isAdmin = sessionUser?.role === 'Admin';
+  const isViewer = sessionUser?.role === 'Viewer';
+  const isAuthenticated = sessionUser !== null;
+
+  useEffect(() => {
+    sessionUserRef.current = sessionUser;
+  }, [sessionUser]);
 
   // Account & Uploaded Statements (scoped per account tab so Puja & Regular CSVs never mix)
   const [account, setAccount] = useState<AccountType>('Puja');
@@ -549,39 +566,62 @@ export default function App() {
 
   useEffect(() => {
     const unsubscribe = initAuth(
-      (authedUser) => {
+      (authedUser, token) => {
+        if (sessionUserRef.current?.role === 'Viewer') return;
         setUser(authedUser);
-        setNeedsAuth(false);
+        if (sessionUserRef.current?.role === 'Admin') {
+          setNeedsAuth(false);
+          return;
+        }
+        void verifyGoogleAdminSession(token)
+          .then((session) => {
+            setSessionUser(session.user);
+            setNeedsAuth(false);
+            setAuthError(null);
+          })
+          .catch(async (err) => {
+            await logout();
+            clearSessionToken();
+            setUser(null);
+            setSessionUser(null);
+            setNeedsAuth(true);
+            setAuthError(
+              err instanceof Error ? err.message : 'Unable to verify Google Admin access.'
+            );
+          });
       },
       () => {
+        if (sessionUserRef.current?.role === 'Viewer') return;
+        clearSessionToken();
         setUser(null);
+        setSessionUser(null);
         setNeedsAuth(true);
       }
     );
     return () => unsubscribe();
   }, []);
 
-  // Automatically load the selected account tab and Expense LookUp categories once authenticated
+  // Automatically load the selected account tab and Expense LookUp categories once authenticated as Admin
   useEffect(() => {
-    if (!needsAuth && !loadedAccounts[account]) {
+    if (isAdmin && !needsAuth && !loadedAccounts[account]) {
       void loadSheetLedger(account);
     }
-  }, [account, needsAuth, loadedAccounts, loadSheetLedger]);
+  }, [account, isAdmin, needsAuth, loadedAccounts, loadSheetLedger]);
 
   useEffect(() => {
-    if (!needsAuth) {
+    if (isAdmin && !needsAuth) {
       void loadBankLookupCategories();
       void loadExpenseCategoriesList();
       void loadCheckLedgerRecords();
     }
-  }, [needsAuth, loadBankLookupCategories, loadExpenseCategoriesList, loadCheckLedgerRecords]);
+  }, [isAdmin, needsAuth, loadBankLookupCategories, loadExpenseCategoriesList, loadCheckLedgerRecords]);
 
   useEffect(() => {
-    if (!needsAuth && !hasAutoSyncedLinkedRef.current) {
+    if (isAdmin && !needsAuth && !hasAutoSyncedLinkedRef.current) {
       hasAutoSyncedLinkedRef.current = true;
       void syncLinkedPairsAcrossSheets();
     }
-  }, [needsAuth, syncLinkedPairsAcrossSheets]);
+  }, [isAdmin, needsAuth, syncLinkedPairsAcrossSheets]);
 
   // Re-run normalization & SHA-256 ID pipeline whenever statements, account, or resolutions change
   useEffect(() => {
@@ -689,12 +729,33 @@ export default function App() {
   const handleSignIn = async () => {
     setIsLoggingIn(true);
     setErrorMessage(null);
+    setAuthError(null);
     try {
       const res = await googleSignIn();
       if (res) {
+        let verifiedSession: AuthSessionResponse;
+        try {
+          verifiedSession = await verifyGoogleAdminSession(res.accessToken);
+        } catch (verifyErr) {
+          await logout();
+          clearSessionToken();
+          setUser(null);
+          setSessionUser(null);
+          setNeedsAuth(true);
+          const msg =
+            verifyErr instanceof Error
+              ? verifyErr.message
+              : 'This Google account is not authorized for Admin access.';
+          setAuthError(msg);
+          setErrorMessage(msg);
+          return;
+        }
+
         hasAutoSyncedLinkedRef.current = true;
         setUser(res.user);
+        setSessionUser(verifiedSession.user);
         setNeedsAuth(false);
+        setAuthError(null);
         await Promise.all([
           loadSheetLedger(account, res.accessToken),
           loadBankLookupCategories(res.accessToken),
@@ -705,18 +766,45 @@ export default function App() {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
+      setAuthError(msg);
       setErrorMessage(msg);
     } finally {
       setIsLoggingIn(false);
     }
   };
 
-  const handleLogout = async () => {
-    await logout();
+  const handleOtpVerified = (session: AuthSessionResponse) => {
+    setUser(null);
+    setSessionUser(session.user);
+    setNeedsAuth(false);
+    setAuthError(null);
+    setErrorMessage(null);
+    setActiveModule('chatbot');
+  };
+
+  const handleAuthExpired = useCallback(() => {
+    clearSessionToken();
+    clearCachedToken();
     hasAutoSyncedLinkedRef.current = false;
     setUser(null);
+    setSessionUser(null);
     setNeedsAuth(true);
+  }, []);
+
+  const handleLogout = async () => {
+    await logoutSession();
+    if (user) {
+      await logout();
+    } else {
+      clearCachedToken();
+    }
+    hasAutoSyncedLinkedRef.current = false;
+    setUser(null);
+    setSessionUser(null);
+    setNeedsAuth(true);
+    setAuthError(null);
     setPendingSyncPlan(null);
+    setReconcileModalOpen(false);
     setSheetTransactionsByAccount({ Puja: [], Regular: [] });
     setLoadedAccounts({ Puja: false, Regular: false });
     setExistingIdsByAccount({ Puja: new Set(), Regular: new Set() });
@@ -2079,79 +2167,84 @@ export default function App() {
           LedgerSync
         </a>
 
-        <nav className="flex items-center gap-5 overflow-x-auto text-sm font-medium text-slate-600">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveModule('statements');
-              setStatusFilter('all');
-            }}
-            className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
-              activeModule === 'statements' && statusFilter !== 'review'
-                ? 'text-slate-900 underline underline-offset-4'
-                : ''
-            }`}
-          >
-            Bank Statements
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('expenses')}
-            className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
-              activeModule === 'expenses'
-                ? 'text-slate-900 underline underline-offset-4'
-                : ''
-            }`}
-          >
-            Expense Ledger
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('checks')}
-            className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
-              activeModule === 'checks'
-                ? 'text-slate-900 underline underline-offset-4'
-                : ''
-            }`}
-          >
-            Check Ledger
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('amazon')}
-            className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
-              activeModule === 'amazon'
-                ? 'text-slate-900 underline underline-offset-4'
-                : ''
-            }`}
-          >
-            Amazon Ledger
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('chatbot')}
-            className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
-              activeModule === 'chatbot'
-                ? 'text-slate-900 underline underline-offset-4'
-                : ''
-            }`}
-          >
-            AI Chatbot
-          </button>
-        </nav>
+        {isAuthenticated && (
+          <nav className="flex items-center gap-5 overflow-x-auto text-sm font-medium text-slate-600">
+            {isAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveModule('statements');
+                    setStatusFilter('all');
+                  }}
+                  className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
+                    activeModule === 'statements' && statusFilter !== 'review'
+                      ? 'text-slate-900 underline underline-offset-4'
+                      : ''
+                  }`}
+                >
+                  Bank Statements
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('expenses')}
+                  className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
+                    activeModule === 'expenses'
+                      ? 'text-slate-900 underline underline-offset-4'
+                      : ''
+                  }`}
+                >
+                  Expense Ledger
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('checks')}
+                  className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
+                    activeModule === 'checks'
+                      ? 'text-slate-900 underline underline-offset-4'
+                      : ''
+                  }`}
+                >
+                  Check Ledger
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('amazon')}
+                  className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
+                    activeModule === 'amazon'
+                      ? 'text-slate-900 underline underline-offset-4'
+                      : ''
+                  }`}
+                >
+                  Amazon Ledger
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveModule('chatbot')}
+              className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
+                isViewer || activeModule === 'chatbot'
+                  ? 'text-slate-900 underline underline-offset-4'
+                  : ''
+              }`}
+            >
+              AI Chatbot
+            </button>
+          </nav>
+        )}
 
         <div className="flex items-center gap-3 shrink-0">
-          {needsAuth || !user ? (
-            <GoogleSignInButton
-              onClick={handleSignIn}
-              isLoading={isLoggingIn}
-              label="Sign in with Google"
-            />
-          ) : (
+          {isAuthenticated && sessionUser ? (
             <div className="flex items-center gap-3">
-              <span className="hidden max-w-[200px] truncate text-xs text-slate-600 sm:inline">
-                {user.email || user.displayName}
-              </span>
+              <div className="hidden text-right sm:block">
+                <div className="max-w-[200px] truncate text-xs font-medium text-slate-700">
+                  {sessionUser.email}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {isViewer ? 'Viewer · OTP' : 'Admin'}
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={handleLogout}
@@ -2161,17 +2254,37 @@ export default function App() {
                 Sign out
               </button>
             </div>
+          ) : (
+            <span className="text-xs text-slate-500 whitespace-nowrap">
+              Sign in required
+            </span>
           )}
         </div>
       </header>
 
       {/* Main Workspace Canvas */}
-      {activeModule === 'expenses' ? (
+      {!isAuthenticated ? (
+        <AuthGate
+          isLoggingInGoogle={isLoggingIn}
+          googleAuthError={authError}
+          onGoogleSignIn={handleSignIn}
+          onOtpVerified={handleOtpVerified}
+        />
+      ) : isViewer ? (
+        <ChatbotModule
+          needsAuth={false}
+          isLoggingIn={false}
+          userRole="Viewer"
+          onSignIn={handleSignIn}
+          onAuthExpired={handleAuthExpired}
+          refreshNonce={expenseRefreshNonce}
+        />
+      ) : activeModule === 'expenses' ? (
         <ExpenseModule
           needsAuth={needsAuth}
           isLoggingIn={isLoggingIn}
           onSignIn={handleSignIn}
-          onAuthExpired={() => setNeedsAuth(true)}
+          onAuthExpired={handleAuthExpired}
           onOpenReconcile={() => setReconcileModalOpen(true)}
           refreshNonce={expenseRefreshNonce}
           externalStatusMessage={reconcileMessage}
@@ -2183,7 +2296,7 @@ export default function App() {
           needsAuth={needsAuth}
           isLoggingIn={isLoggingIn}
           onSignIn={handleSignIn}
-          onAuthExpired={() => setNeedsAuth(true)}
+          onAuthExpired={handleAuthExpired}
           onCheckRecordsChange={setCheckLedgerRecords}
         />
       ) : activeModule === 'amazon' ? (
@@ -2191,14 +2304,15 @@ export default function App() {
           needsAuth={needsAuth}
           isLoggingIn={isLoggingIn}
           onSignIn={handleSignIn}
-          onAuthExpired={() => setNeedsAuth(true)}
+          onAuthExpired={handleAuthExpired}
         />
       ) : activeModule === 'chatbot' ? (
         <ChatbotModule
           needsAuth={needsAuth}
           isLoggingIn={isLoggingIn}
+          userRole="Admin"
           onSignIn={handleSignIn}
-          onAuthExpired={() => setNeedsAuth(true)}
+          onAuthExpired={handleAuthExpired}
           refreshNonce={expenseRefreshNonce}
         />
       ) : (
@@ -3566,38 +3680,41 @@ export default function App() {
         </>
       )}
 
-      {/* Bank Transaction Edit Modal */}
-      <BankTransactionEditModal
-        isOpen={Boolean(liveEditingBankTx)}
-        transaction={liveEditingBankTx}
-        expenseCategoryOptions={bankExpenseCategoryOptions}
-        incomeCategoryOptions={bankIncomeCategoryOptions}
-        isSaving={isSavingBankModal}
-        allocationSummary={
-          liveEditingBankTx
-            ? bankAllocMap.get(bankEntryKey({ tab: account, tx: liveEditingBankTx }))
-            : undefined
-        }
-        allExpenseRecords={expenseRecords}
-        expenseAllocMap={modalExpenseAllocMap}
-        isLoadingPartnerRecords={isLoadingModalExpenses}
-        isMutatingLink={isMutatingBankLink}
-        onClose={() => {
-          if (!isSavingBankModal && !isMutatingBankLink) setEditingBankTx(null);
-        }}
-        onSave={handleSaveBankTransactionEdit}
-        onAddLink={handleAddBankModalLink}
-        onUnlink={handleUnlinkBankModalLink}
-      />
+      {/* Admin-Only Modals */}
+      {isAdmin && (
+        <>
+          <BankTransactionEditModal
+            isOpen={Boolean(liveEditingBankTx)}
+            transaction={liveEditingBankTx}
+            expenseCategoryOptions={bankExpenseCategoryOptions}
+            incomeCategoryOptions={bankIncomeCategoryOptions}
+            isSaving={isSavingBankModal}
+            allocationSummary={
+              liveEditingBankTx
+                ? bankAllocMap.get(bankEntryKey({ tab: account, tx: liveEditingBankTx }))
+                : undefined
+            }
+            allExpenseRecords={expenseRecords}
+            expenseAllocMap={modalExpenseAllocMap}
+            isLoadingPartnerRecords={isLoadingModalExpenses}
+            isMutatingLink={isMutatingBankLink}
+            onClose={() => {
+              if (!isSavingBankModal && !isMutatingBankLink) setEditingBankTx(null);
+            }}
+            onSave={handleSaveBankTransactionEdit}
+            onAddLink={handleAddBankModalLink}
+            onUnlink={handleUnlinkBankModalLink}
+          />
 
-      {/* Cross-Ledger Bank <-> Expense Reconciliation Modal */}
-      <ReconcileModal
-        isOpen={reconcileModalOpen}
-        activeBankTab={account}
-        onClose={() => setReconcileModalOpen(false)}
-        onAuthExpired={() => setNeedsAuth(true)}
-        onReconciled={handleReconcileComplete}
-      />
+          <ReconcileModal
+            isOpen={reconcileModalOpen}
+            activeBankTab={account}
+            onClose={() => setReconcileModalOpen(false)}
+            onAuthExpired={handleAuthExpired}
+            onReconciled={handleReconcileComplete}
+          />
+        </>
+      )}
     </div>
   );
 }

@@ -251,3 +251,23 @@ test('comparative categoryBreakdown omits Uncategorized row when only Bank has b
   assert.equal(analytics.categoryBreakdown.length, 1);
   assert.equal(analytics.categoryBreakdown[0].category, 'Food');
 });
+
+test('computeDashboardAnalytics calculates Accepted expense count and totals accurately', () => {
+  const expenses: ExpenseRecord[] = [
+    makeExpense({ expId: 'E1', amount: 150.25, status: 'Paid', category: 'Food' }),
+    makeExpense({ expId: 'E2', amount: 82.4, status: 'Accepted', category: 'Food' }),
+    makeExpense({ expId: 'E3', amount: 17.6, status: ' accepted ', category: 'Resources' }),
+    makeExpense({ expId: 'E4', amount: 25, status: 'Pending', category: 'Resources' }),
+  ];
+
+  const snapshot = buildLedgerSnapshot(expenses, LOOKUPS, [], [], DEFAULT_FILTERS);
+  const analytics = computeDashboardAnalytics(snapshot, DEFAULT_FILTERS);
+
+  assert.equal(analytics.kpis.paidCount, 1);
+  assert.equal(analytics.kpis.paidCents, 15025);
+  assert.equal(analytics.kpis.acceptedCount, 2);
+  assert.equal(analytics.kpis.acceptedCents, 10000);
+  assert.equal(analytics.kpis.acceptedUsd, 100);
+  assert.equal(analytics.kpis.pendingCount, 1);
+  assert.equal(analytics.kpis.pendingCents, 2500);
+});

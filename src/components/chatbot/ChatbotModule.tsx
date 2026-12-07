@@ -13,7 +13,6 @@ import {
   Search,
   Send,
   Table2,
-  TrendingUp,
 } from 'lucide-react';
 import {
   ChatbotFilters,
@@ -43,19 +42,19 @@ import {
   formatUsd,
 } from '../../utils/chatbotAnalytics';
 import { sendChatQuery } from '../../services/chatbotApi';
+import { ApiAuthError, fetchChatbotServerData } from '../../services/authApi';
+import type { UserRole } from '../../types/auth';
 import { GoogleSignInButton } from '../GoogleSignInButton';
 import {
   CategoryBreakdownChart,
   DynamicChartRenderer,
-  LedgerComparisonChart,
-  MonthlyTrendChart,
-  SourceUnlinkedChart,
 } from './ChatbotCharts';
 import { MarkdownMessage } from './MarkdownMessage';
 
 interface ChatbotModuleProps {
   needsAuth: boolean;
   isLoggingIn: boolean;
+  userRole?: UserRole;
   onSignIn: () => void;
   onAuthExpired: () => void;
   refreshNonce?: number;
@@ -89,10 +88,12 @@ const STARTER_PROMPTS = [
 export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
   needsAuth,
   isLoggingIn,
+  userRole = 'Admin',
   onSignIn,
   onAuthExpired,
   refreshNonce = 0,
 }) => {
+  const isViewer = userRole === 'Viewer';
   const isFetchingRef = useRef(false);
   const prevRefreshNonceRef = useRef(refreshNonce);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
@@ -110,9 +111,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
   // Global dashboard & SQL filters
   const [filters, setFilters] = useState<ChatbotFilters>(DEFAULT_FILTERS);
   const [categoryChartMode, setCategoryChartMode] = useState<'bar' | 'table'>('bar');
-  const [comparisonTab, setComparisonTab] = useState<'ledger' | 'trend'>('ledger');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [selectedSource, setSelectedSource] = useState<string | null>(null);
   const [drilldownTab, setDrilldownTab] = useState<'expenses' | 'bank'>('expenses');
   const [drilldownSearch, setDrilldownSearch] = useState('');
   const [mobilePane, setMobilePane] = useState<'dashboard' | 'chat'>('dashboard');
@@ -124,9 +123,40 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
   const [expandedSqlMessageIds, setExpandedSqlMessageIds] = useState<Record<string, boolean>>({});
 
   const loadAllLedgers = useCallback(
-    async (explicitToken?: string) => {
+    async (options?: { explicitToken?: string; forceRefresh?: boolean }) => {
       if (isFetchingRef.current) return;
-      const token = explicitToken ?? (await getAccessToken());
+
+      if (isViewer) {
+        isFetchingRef.current = true;
+        setIsLoadingData(true);
+        setLoadError(null);
+        try {
+          const data = await fetchChatbotServerData(Boolean(options?.forceRefresh));
+          setExpenseRecords(data.records);
+          setExpenseLookups(data.lookups);
+          setCategoryBudgets(data.budgets ?? []);
+          setBankPujaTx(data.bankPujaTransactions);
+          setBankRegularTx(data.bankRegularTransactions);
+          setHasLoaded(true);
+        } catch (err) {
+          if (err instanceof ApiAuthError && err.status === 401) {
+            onAuthExpired();
+            setLoadError('Your Viewer session expired. Please request a new OTP code to continue.');
+          } else {
+            setLoadError(
+              err instanceof Error
+                ? err.message
+                : 'Failed to load Expense Ledger and Bank Statements.'
+            );
+          }
+        } finally {
+          isFetchingRef.current = false;
+          setIsLoadingData(false);
+        }
+        return;
+      }
+
+      const token = options?.explicitToken ?? (await getAccessToken());
       if (!token) {
         onAuthExpired();
         return;
@@ -167,7 +197,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
         setIsLoadingData(false);
       }
     },
-    [onAuthExpired]
+    [isViewer, onAuthExpired]
   );
 
   useEffect(() => {
@@ -264,9 +294,6 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
         ) {
           return false;
         }
-        if (selectedSource && row.source.toLowerCase() !== selectedSource.toLowerCase()) {
-          return false;
-        }
         if (q) {
           const hay =
             `${row.uniqueId} ${row.date} ${row.source} ${row.category} ${row.description} ${row.referenceNumber} ${row.targetId}`.toLowerCase();
@@ -275,7 +302,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
         return true;
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [analytics.filteredBankExpenses, selectedCategory, selectedSource, drilldownSearch]);
+  }, [analytics.filteredBankExpenses, selectedCategory, drilldownSearch]);
 
   const handleExportCurrentDashboardCsv = () => {
     if (drilldownTab === 'expenses') {
@@ -346,56 +373,6 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
     );
   };
 
-  const handleExportUnlinkedBankCsv = () => {
-    const unlinked = analytics.filteredBankExpenses.filter((r) => !r.isLinked);
-    const cols = [
-      'Unique Transaction ID',
-      'Account Tab',
-      'Date',
-      'Amount',
-      'Source',
-      'Description',
-      'Reference #',
-    ];
-    const rows = unlinked.map((r) => ({
-      'Unique Transaction ID': r.uniqueId,
-      'Account Tab': r.accountTab,
-      Date: r.date,
-      Amount: r.amountUsd.toFixed(2),
-      Source: r.source,
-      Description: r.description,
-      'Reference #': r.referenceNumber,
-    }));
-    exportRowsToCsv('unlinked-bank-expenses.csv', cols, rows);
-  };
-
-  const handleExportUnlinkedExpensesCsv = () => {
-    const unlinked = analytics.filteredExpenses.filter((r) => !r.isLinked);
-    const cols = [
-      'Exp_ID',
-      'Puja',
-      'Date',
-      'Amount',
-      'Category',
-      'Sub Category',
-      'Status',
-      'Payment Mode',
-      'Description',
-    ];
-    const rows = unlinked.map((r) => ({
-      Exp_ID: r.expId,
-      Puja: r.puja,
-      Date: r.date,
-      Amount: r.amountUsd.toFixed(2),
-      Category: r.category,
-      'Sub Category': r.subCategory,
-      Status: r.status,
-      'Payment Mode': r.paymentMode,
-      Description: r.description,
-    }));
-    exportRowsToCsv('unlinked-expense-ledger.csv', cols, rows);
-  };
-
   const submitPrompt = useCallback(
     async (textRaw: string) => {
       const prompt = textRaw.trim();
@@ -460,7 +437,6 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
   const resetFilters = () => {
     setFilters(DEFAULT_FILTERS);
     setSelectedCategory(null);
-    setSelectedSource(null);
     setDrilldownSearch('');
   };
 
@@ -492,71 +468,75 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
       <div className="border-b border-slate-200 bg-white px-6 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
-            {/* Ledger Scope */}
-            <div
-              className="inline-flex items-center rounded-md bg-slate-100 p-0.5"
-              role="group"
-              aria-label="Ledger Scope Filter"
-            >
-              {(['All', 'Puja', 'Regular'] as ChatbotLedgerScope[]).map((scope) => (
-                <button
-                  key={scope}
-                  type="button"
-                  onClick={() => setFilters((prev) => ({ ...prev, ledgerScope: scope }))}
-                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    filters.ledgerScope === scope
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+            {userRole === 'Admin' && (
+              <>
+                {/* Ledger Scope */}
+                <div
+                  className="inline-flex items-center rounded-md bg-slate-100 p-0.5"
+                  role="group"
+                  aria-label="Ledger Scope Filter"
                 >
-                  {scope === 'All' ? 'All Ledgers' : scope}
-                </button>
-              ))}
-            </div>
+                  {(['All', 'Puja', 'Regular'] as ChatbotLedgerScope[]).map((scope) => (
+                    <button
+                      key={scope}
+                      type="button"
+                      onClick={() => setFilters((prev) => ({ ...prev, ledgerScope: scope }))}
+                      className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                        filters.ledgerScope === scope
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {scope === 'All' ? 'All Ledgers' : scope}
+                    </button>
+                  ))}
+                </div>
 
-            {/* Paid vs Pending */}
-            <div
-              className="inline-flex items-center rounded-md bg-slate-100 p-0.5"
-              role="group"
-              aria-label="Payment Status Filter"
-            >
-              {(['All', 'Paid', 'Pending'] as ChatbotPaymentStatusFilter[]).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setFilters((prev) => ({ ...prev, paymentStatus: st }))}
-                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    filters.paymentStatus === st
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                {/* Paid vs Pending */}
+                <div
+                  className="inline-flex items-center rounded-md bg-slate-100 p-0.5"
+                  role="group"
+                  aria-label="Payment Status Filter"
                 >
-                  {st === 'All' ? 'Paid & Pending' : st}
-                </button>
-              ))}
-            </div>
+                  {(['All', 'Paid', 'Pending'] as ChatbotPaymentStatusFilter[]).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setFilters((prev) => ({ ...prev, paymentStatus: st }))}
+                      className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                        filters.paymentStatus === st
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {st === 'All' ? 'Paid & Pending' : st}
+                    </button>
+                  ))}
+                </div>
 
-            {/* Reconciliation Link State */}
-            <div
-              className="inline-flex items-center rounded-md bg-slate-100 p-0.5"
-              role="group"
-              aria-label="Reconciliation Link Filter"
-            >
-              {(['All', 'Unlinked', 'Linked'] as ChatbotLinkStateFilter[]).map((lk) => (
-                <button
-                  key={lk}
-                  type="button"
-                  onClick={() => setFilters((prev) => ({ ...prev, linkState: lk }))}
-                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    filters.linkState === lk
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                {/* Reconciliation Link State */}
+                <div
+                  className="inline-flex items-center rounded-md bg-slate-100 p-0.5"
+                  role="group"
+                  aria-label="Reconciliation Link Filter"
                 >
-                  {lk === 'All' ? 'All Links' : lk}
-                </button>
-              ))}
-            </div>
+                  {(['All', 'Unlinked', 'Linked'] as ChatbotLinkStateFilter[]).map((lk) => (
+                    <button
+                      key={lk}
+                      type="button"
+                      onClick={() => setFilters((prev) => ({ ...prev, linkState: lk }))}
+                      className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                        filters.linkState === lk
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {lk === 'All' ? 'All Links' : lk}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
 
             {/* Puja Tag Dropdown when multiple tags exist */}
             {availablePujaTags.length > 1 && (
@@ -606,8 +586,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
               filters.pujaTag !== 'all' ||
               filters.startDate ||
               filters.endDate ||
-              selectedCategory ||
-              selectedSource) && (
+              selectedCategory) && (
               <button
                 type="button"
                 onClick={resetFilters}
@@ -644,7 +623,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
 
             <button
               type="button"
-              onClick={() => void loadAllLedgers()}
+              onClick={() => void loadAllLedgers({ forceRefresh: true })}
               disabled={isLoadingData}
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
@@ -652,7 +631,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                 className={`h-3.5 w-3.5 ${isLoadingData ? 'animate-spin' : ''}`}
                 aria-hidden="true"
               />
-              Refresh Sheets
+              Refresh Data
             </button>
 
             <button
@@ -675,7 +654,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => void loadAllLedgers()}
+            onClick={() => void loadAllLedgers({ forceRefresh: true })}
             className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-800 hover:bg-red-100 whitespace-nowrap shrink-0"
           >
             Retry
@@ -704,7 +683,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                 <span aria-hidden="true">·</span>
                 <span className="text-teal-700">Paid {formatUsd(analytics.kpis.paidUsd)}</span>
                 <span aria-hidden="true">·</span>
-                <span className="text-amber-700">Pend {formatUsd(analytics.kpis.pendingUsd)}</span>
+                <span className="text-amber-700">Accepted {formatUsd(analytics.kpis.acceptedUsd)}</span>
               </div>
             </div>
 
@@ -966,155 +945,6 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
             )}
           </div>
 
-          {/* Puja vs Regular & Monthly Trend */}
-          <div className="rounded-lg border border-slate-200 bg-white p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-sm font-semibold text-slate-900">
-                  {comparisonTab === 'ledger'
-                    ? 'Puja vs Regular & Paid vs Pending Comparison'
-                    : 'Monthly Spend Progression'}
-                </h2>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Cross-ledger comparison using exact integer-cents totals.
-                </p>
-              </div>
-              <div className="inline-flex rounded-md bg-slate-100 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setComparisonTab('ledger')}
-                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                    comparisonTab === 'ledger'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Puja vs Regular
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setComparisonTab('trend')}
-                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                    comparisonTab === 'trend'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
-                  Monthly Trend
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              {comparisonTab === 'ledger' ? (
-                <LedgerComparisonChart ledgerSplit={analytics.ledgerSplit} />
-              ) : (
-                <MonthlyTrendChart items={analytics.monthlyTrend} />
-              )}
-            </div>
-          </div>
-
-          {/* Unlinked & Reconciliation Gap Analysis */}
-          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-            {/* Bank Unlinked by Source */}
-            <div className="rounded-lg border border-slate-200 bg-white p-5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-sm font-semibold text-slate-900">
-                    Bank Unlinked Expenses by Source
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
-                    {analytics.kpis.bankUnlinkedCount} transactions ·{' '}
-                    {formatUsd(analytics.kpis.bankUnlinkedUsd)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleExportUnlinkedBankCsv}
-                  disabled={analytics.kpis.bankUnlinkedCount === 0}
-                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
-                >
-                  <Download className="h-3 w-3" aria-hidden="true" />
-                  CSV
-                </button>
-              </div>
-
-              <div className="mt-3">
-                <SourceUnlinkedChart
-                  items={analytics.unlinkedBankBySource}
-                  onSelectSource={(src) => {
-                    setSelectedSource((prev) => (prev === src ? null : src));
-                    setDrilldownTab('bank');
-                  }}
-                />
-              </div>
-            </div>
-
-            {/* Expense Ledger Unlinked by Category */}
-            <div className="rounded-lg border border-slate-200 bg-white p-5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-sm font-semibold text-slate-900">
-                    Expense Ledger Unlinked by Category
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
-                    {analytics.kpis.expenseUnlinkedCount} entries ·{' '}
-                    {formatUsd(analytics.kpis.expenseUnlinkedUsd)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleExportUnlinkedExpensesCsv}
-                  disabled={analytics.kpis.expenseUnlinkedCount === 0}
-                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
-                >
-                  <Download className="h-3 w-3" aria-hidden="true" />
-                  CSV
-                </button>
-              </div>
-
-              <div className="mt-3 max-h-[210px] overflow-y-auto">
-                {analytics.unlinkedExpenseByCategory.length === 0 ? (
-                  <div className="flex h-[180px] items-center justify-center text-xs text-slate-500">
-                    All Expense Ledger entries are linked to Bank Ledger.
-                  </div>
-                ) : (
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-slate-500">
-                        <th className="py-1.5 font-medium">Category</th>
-                        <th className="py-1.5 text-right font-medium">Count</th>
-                        <th className="py-1.5 text-right font-medium">Unlinked USD</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {analytics.unlinkedExpenseByCategory.map((item) => (
-                        <tr
-                          key={item.category}
-                          onClick={() => {
-                            setSelectedCategory(item.category);
-                            setDrilldownTab('expenses');
-                          }}
-                          className="cursor-pointer hover:bg-slate-50"
-                        >
-                          <td className="py-2 font-medium text-slate-800">{item.category}</td>
-                          <td className="py-2 text-right font-mono tabular-nums text-slate-600">
-                            {item.unlinkedCount}
-                          </td>
-                          <td className="py-2 text-right font-mono font-medium tabular-nums text-amber-700">
-                            {formatUsd(item.unlinkedUsd)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            </div>
-          </div>
-
           {/* Drill-Down Records Table */}
           <div className="rounded-lg border border-slate-200 bg-white">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
@@ -1144,17 +974,13 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                   </button>
                 </div>
 
-                {(selectedCategory || selectedSource) && (
+                {selectedCategory && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelectedCategory(null);
-                      setSelectedSource(null);
-                    }}
+                    onClick={() => setSelectedCategory(null)}
                     className="text-xs text-teal-700 hover:underline whitespace-nowrap"
                   >
-                    Filter:{' '}
-                    {[selectedCategory, selectedSource].filter(Boolean).join(' · ')} (Clear)
+                    Filter: {selectedCategory} (Clear)
                   </button>
                 )}
               </div>
@@ -1187,10 +1013,10 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                         <th className="px-4 py-2 font-medium">Exp_ID</th>
                         <th className="px-3 py-2 font-medium">Date</th>
                         <th className="px-3 py-2 font-medium">Category</th>
+                        <th className="px-3 py-2 text-right font-medium">Amount</th>
                         <th className="px-3 py-2 font-medium">Status</th>
                         <th className="px-3 py-2 font-medium">Description</th>
-                        <th className="px-3 py-2 font-medium">Recon ID</th>
-                        <th className="px-4 py-2 text-right font-medium">Amount</th>
+                        <th className="px-4 py-2 font-medium">Recon ID</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1208,17 +1034,17 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                               ? ` / ${row.subCategory}`
                               : ''}
                           </td>
+                          <td className="px-3 py-2 text-right font-mono font-medium tabular-nums text-slate-900 whitespace-nowrap">
+                            {formatUsd(row.amountUsd)}
+                          </td>
                           <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
                             {row.status}
                           </td>
                           <td className="max-w-[220px] truncate px-3 py-2 text-slate-600">
                             {row.description}
                           </td>
-                          <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                          <td className="px-4 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                             {row.reconSourceId || 'Unlinked'}
-                          </td>
-                          <td className="px-4 py-2 text-right font-mono font-medium tabular-nums text-slate-900 whitespace-nowrap">
-                            {formatUsd(row.amountUsd)}
                           </td>
                         </tr>
                       ))}
@@ -1236,10 +1062,10 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                       <th className="px-4 py-2 font-medium">Tab</th>
                       <th className="px-3 py-2 font-medium">Date</th>
                       <th className="px-3 py-2 font-medium">Category</th>
+                      <th className="px-3 py-2 text-right font-medium">Amount</th>
                       <th className="px-3 py-2 font-medium">Source</th>
                       <th className="px-3 py-2 font-medium">Description</th>
-                      <th className="px-3 py-2 font-medium">Target ID</th>
-                      <th className="px-4 py-2 text-right font-medium">Amount</th>
+                      <th className="px-4 py-2 font-medium">Target ID</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1254,17 +1080,17 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                         <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
                           {row.category || '—'}
                         </td>
+                        <td className="px-3 py-2 text-right font-mono font-medium tabular-nums text-slate-900 whitespace-nowrap">
+                          {formatUsd(row.amountUsd)}
+                        </td>
                         <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">
                           {row.source}
                         </td>
                         <td className="max-w-[220px] truncate px-3 py-2 text-slate-600">
                           {row.description}
                         </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                        <td className="px-4 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                           {row.targetId || 'Unlinked'}
-                        </td>
-                        <td className="px-4 py-2 text-right font-mono font-medium tabular-nums text-slate-900 whitespace-nowrap">
-                          {formatUsd(row.amountUsd)}
                         </td>
                       </tr>
                     ))}
@@ -1287,17 +1113,11 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
               <div className="flex items-center gap-2">
                 <MessageSquare className="h-4 w-4 text-teal-700 shrink-0" aria-hidden="true" />
                 <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
-                  Puja & Ledger AI Assistant
+                  AI Assistant - Bank Statements & Expense Data Analysis
                 </h2>
               </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                <span>Read-Only Text-to-SQL</span>
-                <span aria-hidden="true">·</span>
-                <span>{filters.ledgerScope}</span>
-                <span aria-hidden="true">·</span>
-                <span>{filters.paymentStatus}</span>
-                <span aria-hidden="true">·</span>
-                <span>{filters.linkState}</span>
+              <div className="mt-0.5 text-[11px] text-slate-500">
+                Read-Only Text-to-SQL
               </div>
             </div>
 
@@ -1326,27 +1146,29 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                   <p className="mt-1 text-xs leading-relaxed text-slate-600">
                     Questions are translated into read-only SQLite queries over exact integer cents—supporting joins, category/sub-category rollups, Paid vs Pending splits, reconciliation gaps, dynamic Bar/Pie charts, and CSV exports.
                   </p>
-                  <div className="mt-3 flex items-center gap-3 text-[11px] text-slate-500">
-                    <a
-                      href={`https://docs.google.com/spreadsheets/d/${EXPENSE_SPREADSHEET_ID}/edit`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-teal-700 hover:underline"
-                    >
-                      Expense Sheet
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
-                    <span aria-hidden="true">·</span>
-                    <a
-                      href={`https://docs.google.com/spreadsheets/d/${TARGET_SPREADSHEET_ID}/edit`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-teal-700 hover:underline"
-                    >
-                      Bank Sheet
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
-                  </div>
+                  {!isViewer && (
+                    <div className="mt-3 flex items-center gap-3 text-[11px] text-slate-500">
+                      <a
+                        href={`https://docs.google.com/spreadsheets/d/${EXPENSE_SPREADSHEET_ID}/edit`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-teal-700 hover:underline"
+                      >
+                        Expense Sheet
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                      <span aria-hidden="true">·</span>
+                      <a
+                        href={`https://docs.google.com/spreadsheets/d/${TARGET_SPREADSHEET_ID}/edit`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-teal-700 hover:underline"
+                      >
+                        Bank Sheet
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    </div>
+                  )}
                 </div>
 
                 <div>

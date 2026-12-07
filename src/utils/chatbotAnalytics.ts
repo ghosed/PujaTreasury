@@ -196,6 +196,8 @@ export function computeDashboardAnalytics(
   let paidCents = 0;
   let pendingCount = 0;
   let pendingCents = 0;
+  let acceptedCount = 0;
+  let acceptedCents = 0;
   let expenseLinkedCount = 0;
   let expenseLinkedCents = 0;
   let expenseUnlinkedCount = 0;
@@ -209,6 +211,10 @@ export function computeDashboardAnalytics(
     } else if (exp.normalizedStatus === 'Pending') {
       pendingCount++;
       pendingCents += exp.amountCents;
+    }
+    if (exp.status.trim().toLowerCase() === 'accepted') {
+      acceptedCount++;
+      acceptedCents += exp.amountCents;
     }
     if (exp.isLinked) {
       expenseLinkedCount++;
@@ -629,6 +635,9 @@ export function computeDashboardAnalytics(
       pendingCount,
       pendingCents,
       pendingUsd: centsToUsd(pendingCents),
+      acceptedCount,
+      acceptedCents,
+      acceptedUsd: centsToUsd(acceptedCents),
       bankExpenseCount: filteredBankExpenses.length,
       bankExpenseTotalCents,
       bankExpenseTotalUsd: centsToUsd(bankExpenseTotalCents),

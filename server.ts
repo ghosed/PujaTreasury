@@ -9,18 +9,124 @@ import { type CheckScanRequest, scanCheckDocument } from './server/checkScanner.
 import { categorizeChecksWithGemini } from './server/checkCategorizer.ts';
 import { type AmazonScanRequest, scanAmazonDocument } from './server/amazonScanner.ts';
 import { categorizeAmazonWithGemini } from './server/amazonCategorizer.ts';
+import {
+  type AuthenticatedRequest,
+  AuthHttpError,
+  extractBearerToken,
+  getAuthConfigStatus,
+  requestViewerOtp,
+  requireAdmin,
+  requireAuth,
+  revokeSessionToken,
+  verifyGoogleAccessTokenAndIssueAdminSession,
+  verifyViewerOtp,
+} from './server/authService.ts';
+import { fetchServerChatbotData } from './server/chatbotDataService.ts';
 
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '50mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
 
-  app.post('/api/chat/message', async (req, res) => {
+  app.get('/api/auth/config', (_req, res) => {
+    res.json(getAuthConfigStatus());
+  });
+
+  app.post('/api/auth/google/session', async (req, res) => {
+    try {
+      const bearer = extractBearerToken(req);
+      const bodyToken =
+        typeof (req.body as { accessToken?: unknown } | undefined)?.accessToken === 'string'
+          ? ((req.body as { accessToken: string }).accessToken).trim()
+          : '';
+      const googleAccessToken = bearer || bodyToken;
+
+      const session = await verifyGoogleAccessTokenAndIssueAdminSession(googleAccessToken);
+      res.json(session);
+    } catch (err) {
+      if (err instanceof AuthHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Google Admin access.',
+      });
+    }
+  });
+
+  app.post('/api/auth/otp/request', async (req, res) => {
+    try {
+      const email =
+        typeof (req.body as { email?: unknown } | undefined)?.email === 'string'
+          ? (req.body as { email: string }).email
+          : '';
+      const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+      const result = await requestViewerOtp(email, clientIp);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof AuthHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to send OTP verification code.',
+      });
+    }
+  });
+
+  app.post('/api/auth/otp/verify', async (req, res) => {
+    try {
+      const body = req.body as { email?: unknown; code?: unknown } | undefined;
+      const email = typeof body?.email === 'string' ? body.email : '';
+      const code = typeof body?.code === 'string' ? body.code : '';
+      const session = await verifyViewerOtp(email, code);
+      res.json(session);
+    } catch (err) {
+      if (err instanceof AuthHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to verify OTP code.',
+      });
+    }
+  });
+
+  app.get('/api/auth/session', requireAuth, (req, res) => {
+    const authedReq = req as AuthenticatedRequest;
+    res.json({ user: authedReq.authUser });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      revokeSessionToken(token);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/chatbot/data', requireAuth, async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const data = await fetchServerChatbotData({ forceRefresh });
+      res.json(data);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to load Expense Ledger and Bank Statements on the server.';
+      const status = msg.includes('not configured') ? 503 : 502;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/chat/message', requireAuth, async (req, res) => {
     try {
       const body = req.body as Partial<ChatApiRequest> | undefined;
       if (!body || typeof body.message !== 'string' || !body.message.trim()) {
@@ -45,7 +151,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/checks/scan', async (req, res) => {
+  app.post('/api/checks/scan', requireAdmin, async (req, res) => {
     try {
       const body = req.body as Partial<CheckScanRequest> | undefined;
       if (!body || typeof body.base64Data !== 'string' || !body.base64Data.trim()) {
@@ -66,7 +172,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/checks/categorize', async (req, res) => {
+  app.post('/api/checks/categorize', requireAdmin, async (req, res) => {
     try {
       const body = req.body as Partial<CheckCategorizeRequest> | undefined;
       if (!body || !Array.isArray(body.checks)) {
@@ -92,7 +198,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/amazon/scan', async (req, res) => {
+  app.post('/api/amazon/scan', requireAdmin, async (req, res) => {
     try {
       const body = req.body as Partial<AmazonScanRequest> | undefined;
       if (!body || typeof body.base64Data !== 'string' || !body.base64Data.trim()) {
@@ -116,7 +222,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/amazon/categorize', async (req, res) => {
+  app.post('/api/amazon/categorize', requireAdmin, async (req, res) => {
     try {
       const body = req.body as Partial<AmazonCategorizeRequest> | undefined;
       if (!body || !Array.isArray(body.items)) {

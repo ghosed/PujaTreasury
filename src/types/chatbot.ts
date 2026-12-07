@@ -200,6 +200,9 @@ export interface DashboardAnalyticsResult {
     pendingCount: number;
     pendingCents: number;
     pendingUsd: number;
+    acceptedCount: number;
+    acceptedCents: number;
+    acceptedUsd: number;
     bankExpenseCount: number;
     bankExpenseTotalCents: number;
     bankExpenseTotalUsd: number;

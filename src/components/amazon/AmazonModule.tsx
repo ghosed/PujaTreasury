@@ -40,6 +40,7 @@ import {
   matchAmazonOrdersWithExpenses,
 } from '../../utils/amazonExpenseRecon';
 import { parseExactAmountQueryCents, toCents } from '../../utils/reconAllocations';
+import { getAuthHeaders } from '../../services/authApi';
 import {
   AMAZON_SPREADSHEET_ID,
   batchUpdateAmazonBankRecon,
@@ -376,6 +377,7 @@ export const AmazonModule: React.FC<AmazonModuleProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...getAuthHeaders(),
         },
         body: JSON.stringify({
           fileName: file.name,

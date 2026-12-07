@@ -22,7 +22,7 @@ import {
   ChatbotPaymentStatusFilter,
   ChatMessage,
 } from '../../types/chatbot';
-import { ExpenseLookups, ExpenseRecord } from '../../types/expense';
+import { CategoryBudgetRecord, ExpenseLookups, ExpenseRecord } from '../../types/expense';
 import { NormalizedTransaction } from '../../types/statement';
 import {
   EXPENSE_SPREADSHEET_ID,
@@ -35,7 +35,9 @@ import {
 } from '../../services/googleSheets';
 import { clearCachedToken, getAccessToken } from '../../services/firebaseAuth';
 import {
+  buildCategoryComparisonCsvRows,
   buildLedgerSnapshot,
+  CATEGORY_COMPARISON_CSV_COLUMNS,
   computeDashboardAnalytics,
   exportRowsToCsv,
   formatUsd,
@@ -101,6 +103,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [expenseRecords, setExpenseRecords] = useState<ExpenseRecord[]>([]);
   const [expenseLookups, setExpenseLookups] = useState<ExpenseLookups>(EMPTY_LOOKUPS);
+  const [categoryBudgets, setCategoryBudgets] = useState<CategoryBudgetRecord[]>([]);
   const [bankPujaTx, setBankPujaTx] = useState<NormalizedTransaction[]>([]);
   const [bankRegularTx, setBankRegularTx] = useState<NormalizedTransaction[]>([]);
 
@@ -141,6 +144,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
 
         setExpenseRecords(expWorkspace.records);
         setExpenseLookups(expWorkspace.lookups);
+        setCategoryBudgets(expWorkspace.budgets ?? []);
         setBankPujaTx(pujaBank.transactions);
         setBankRegularTx(regularBank.transactions);
         setHasLoaded(true);
@@ -173,6 +177,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
       setHasLoaded(false);
       setExpenseRecords([]);
       setExpenseLookups(EMPTY_LOOKUPS);
+      setCategoryBudgets([]);
       setBankPujaTx([]);
       setBankRegularTx([]);
     }
@@ -200,9 +205,10 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
         expenseLookups,
         bankPujaTx,
         bankRegularTx,
-        filters
+        filters,
+        categoryBudgets
       ),
-    [expenseRecords, expenseLookups, bankPujaTx, bankRegularTx, filters]
+    [expenseRecords, expenseLookups, bankPujaTx, bankRegularTx, filters, categoryBudgets]
   );
 
   const analytics = useMemo(
@@ -254,7 +260,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
       .filter((row) => {
         if (
           selectedCategory &&
-          (row.category || 'Uncategorized').toLowerCase() !== selectedCategory.toLowerCase()
+          row.category.trim().toLowerCase() !== selectedCategory.toLowerCase()
         ) {
           return false;
         }
@@ -318,7 +324,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
         'Unique Transaction ID': r.uniqueId,
         'Account Tab': r.accountTab,
         Date: r.date,
-        Category: r.category || 'Uncategorized',
+        Category: r.category,
         Amount: (r.amountCents / 100).toFixed(2),
         Source: r.source,
         Description: r.description,
@@ -327,6 +333,17 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
       }));
       exportRowsToCsv('chatbot-bank-slice.csv', cols, rows);
     }
+  };
+
+  const handleExportCategoryComparisonCsv = () => {
+    if (analytics.categoryBreakdown.length === 0) return;
+    const rows = buildCategoryComparisonCsvRows(analytics.categoryBreakdown);
+    const scopeSlug = filters.ledgerScope.toLowerCase();
+    exportRowsToCsv(
+      `category-expense-comparison-${scopeSlug}.csv`,
+      CATEGORY_COMPARISON_CSV_COLUMNS,
+      rows
+    );
   };
 
   const handleExportUnlinkedBankCsv = () => {
@@ -674,8 +691,9 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
             mobilePane === 'dashboard' ? 'block' : 'hidden lg:block'
           }`}
         >
-          {/* 4-Card KPI Strip */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {/* Summary KPI Cards: Expense Ledger pair on top, Bank Ledger Puja/Regular split below */}
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            {/* Expense Ledger Total */}
             <div className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="text-xs font-medium text-slate-500">Expense Ledger Total</div>
               <div className="mt-1.5 font-mono text-xl font-semibold text-slate-900 tabular-nums">
@@ -690,28 +708,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="text-xs font-medium text-slate-500">Bank Ledger Expenses</div>
-              <div className="mt-1.5 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-                {formatUsd(analytics.kpis.bankExpenseTotalUsd)}
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
-                <span>{analytics.kpis.bankExpenseCount} debits</span>
-                <span aria-hidden="true">·</span>
-                <span>{analytics.kpis.bankMatchRatePct}% linked</span>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="text-xs font-medium text-slate-500">Bank Expenses Unlinked</div>
-              <div className="mt-1.5 font-mono text-xl font-semibold text-amber-700 tabular-nums">
-                {formatUsd(analytics.kpis.bankUnlinkedUsd)}
-              </div>
-              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
-                <span>{analytics.kpis.bankUnlinkedCount} missing Target ID</span>
-              </div>
-            </div>
-
+            {/* Expense Ledger Unlinked */}
             <div className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="text-xs font-medium text-slate-500">Expense Ledger Unlinked</div>
               <div className="mt-1.5 font-mono text-xl font-semibold text-amber-700 tabular-nums">
@@ -719,6 +716,72 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
               </div>
               <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
                 <span>{analytics.kpis.expenseUnlinkedCount} missing Recon ID</span>
+              </div>
+            </div>
+
+            {/* Bank Ledger Expenses (Puja & Regular Split) */}
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="text-xs font-medium text-slate-500">Bank Ledger Expenses</div>
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  {analytics.kpis.bankExpenseCount} debits
+                </span>
+              </div>
+              <div className="mt-1.5 font-mono text-xl font-semibold text-slate-900 tabular-nums">
+                {formatUsd(analytics.kpis.bankExpenseTotalUsd)}
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2 border-t border-slate-100 pt-2 text-[11px] font-mono tabular-nums">
+                <div>
+                  <span className="font-sans text-slate-500">Puja</span>
+                  <div className="font-medium text-slate-800">
+                    {formatUsd(analytics.kpis.bankPujaExpenseUsd)}{' '}
+                    <span className="font-normal text-slate-400">
+                      ({analytics.kpis.bankPujaExpenseCount})
+                    </span>
+                  </div>
+                </div>
+                <div className="border-l border-slate-100 pl-2">
+                  <span className="font-sans text-slate-500">Regular</span>
+                  <div className="font-medium text-slate-800">
+                    {formatUsd(analytics.kpis.bankRegularExpenseUsd)}{' '}
+                    <span className="font-normal text-slate-400">
+                      ({analytics.kpis.bankRegularExpenseCount})
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Bank Expenses Unlinked (Puja & Regular Split) */}
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="text-xs font-medium text-slate-500">Bank Expenses Unlinked</div>
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  {analytics.kpis.bankUnlinkedCount} missing Target ID
+                </span>
+              </div>
+              <div className="mt-1.5 font-mono text-xl font-semibold text-amber-700 tabular-nums">
+                {formatUsd(analytics.kpis.bankUnlinkedUsd)}
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2 border-t border-slate-100 pt-2 text-[11px] font-mono tabular-nums">
+                <div>
+                  <span className="font-sans text-slate-500">Puja</span>
+                  <div className="font-medium text-amber-700">
+                    {formatUsd(analytics.kpis.bankPujaUnlinkedUsd)}{' '}
+                    <span className="font-normal text-slate-400">
+                      ({analytics.kpis.bankPujaUnlinkedCount})
+                    </span>
+                  </div>
+                </div>
+                <div className="border-l border-slate-100 pl-2">
+                  <span className="font-sans text-slate-500">Regular</span>
+                  <div className="font-medium text-amber-700">
+                    {formatUsd(analytics.kpis.bankRegularUnlinkedUsd)}{' '}
+                    <span className="font-normal text-slate-400">
+                      ({analytics.kpis.bankRegularUnlinkedCount})
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -731,34 +794,46 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                   Category-Wise Expense Comparison (Expense vs Bank Ledger)
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Compares category totals across Expense & Bank Ledgers (blank categories grouped under "Uncategorized"). Click any category to inspect.
+                  Compares category totals across Expense & Bank Ledgers (&ldquo;Uncategorized&rdquo; reflects Expense Ledger only; blank Bank rows are excluded). Click any category to inspect.
                 </p>
               </div>
-              <div className="inline-flex rounded-md bg-slate-100 p-0.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setCategoryChartMode('bar')}
-                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                    categoryChartMode === 'bar'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                  onClick={handleExportCategoryComparisonCsv}
+                  disabled={analytics.categoryBreakdown.length === 0}
+                  title="Export Category-Wise Expense Comparison table as CSV"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
                 >
-                  <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Bar Chart
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Export CSV
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setCategoryChartMode('table')}
-                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                    categoryChartMode === 'table'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Table View
-                </button>
+                <div className="inline-flex rounded-md bg-slate-100 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setCategoryChartMode('bar')}
+                    className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                      categoryChartMode === 'bar'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Bar Chart
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCategoryChartMode('table')}
+                    className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                      categoryChartMode === 'table'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Table View
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -799,6 +874,20 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-700">
                     <span className="font-semibold text-slate-900">
                       {selectedCategoryDetail.category}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-mono tabular-nums text-slate-700">
+                      Budget: {formatUsd(selectedCategoryDetail.budgetUsd)}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span
+                      className={`font-mono font-medium tabular-nums ${
+                        selectedCategoryDetail.overUnderCents < 0
+                          ? 'text-red-600'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      Over \ Under: {formatUsd(selectedCategoryDetail.overUnderUsd)}
                     </span>
                     <span className="text-slate-400">·</span>
                     <span className="font-mono tabular-nums text-teal-800">
@@ -1163,7 +1252,7 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
                           {row.date}
                         </td>
                         <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
-                          {row.category || 'Uncategorized'}
+                          {row.category || '—'}
                         </td>
                         <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">
                           {row.source}

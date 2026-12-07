@@ -1,4 +1,5 @@
 import {
+  CategoryBudgetRecord,
   ExpenseLookups,
   ExpenseRecord,
   ExpenseSheetMeta,
@@ -224,6 +225,150 @@ function parseLookUpTab(rows: Array<Array<string | number>>): Omit<ExpenseLookup
     pujas: uniqueNonEmpty(pujas),
     paymentModes: uniqueNonEmpty(paymentModes),
   };
+}
+
+const BUDGET_SUMMARY_ROW_LABELS = new Set([
+  'total',
+  'grandtotal',
+  'subtotal',
+  'sum',
+  'overalltotal',
+  'totalbudget',
+]);
+
+export function parseBudgetTab(
+  rows: Array<Array<string | number>>
+): CategoryBudgetRecord[] {
+  const nonEmptyRows = rows.filter((r) =>
+    (r ?? []).some((cell) => String(cell ?? '').trim() !== '')
+  );
+  if (nonEmptyRows.length === 0) return [];
+
+  const parseAmountCell = (cell: string | number | undefined): number | null => {
+    if (typeof cell === 'number' && Number.isFinite(cell)) return cell;
+    if (cell === undefined || cell === null) return null;
+    const raw = String(cell).trim();
+    if (!raw) return null;
+    return parseSignedAmount(raw);
+  };
+
+  let headerRowIdx = -1;
+  let catCol = -1;
+  let budgetCol = -1;
+  const scanLimit = Math.min(nonEmptyRows.length, 6);
+
+  for (let r = 0; r < scanLimit; r++) {
+    const headerCells = (nonEmptyRows[r] ?? []).map((c) =>
+      normalizeHeaderKey(String(c ?? ''))
+    );
+
+    const foundCat = headerCells.findIndex(
+      (h) =>
+        (h === 'category' ||
+          h === 'expensecategory' ||
+          h === 'categories' ||
+          h === 'expensecategories' ||
+          h.includes('category')) &&
+        !h.includes('subcat') &&
+        !h.includes('subcategory')
+    );
+
+    let foundBudget = headerCells.findIndex(
+      (h) =>
+        h === 'budget' ||
+        h === 'budgetamount' ||
+        h === 'budgetusd' ||
+        h === 'allocatedbudget' ||
+        h === 'plannedbudget' ||
+        h === 'annualbudget' ||
+        h === 'totalbudget'
+    );
+    if (foundBudget === -1) {
+      foundBudget = headerCells.findIndex(
+        (h) =>
+          (h.includes('budget') ||
+            h === 'amount' ||
+            h === 'allocated' ||
+            h === 'planned' ||
+            h === 'limit') &&
+          !h.includes('actual') &&
+          !h.includes('spent') &&
+          !h.includes('variance') &&
+          !h.includes('diff') &&
+          !h.includes('over') &&
+          !h.includes('under') &&
+          !h.includes('remaining')
+      );
+    }
+
+    if (foundCat !== -1 && foundBudget !== -1 && foundCat !== foundBudget) {
+      headerRowIdx = r;
+      catCol = foundCat;
+      budgetCol = foundBudget;
+      break;
+    }
+  }
+
+  let dataStartIdx = headerRowIdx + 1;
+
+  // Fallback when Budget tab has no header row: detect first populated text column + next numeric column
+  if (headerRowIdx === -1) {
+    for (let r = 0; r < scanLimit; r++) {
+      const row = nonEmptyRows[r] ?? [];
+      let textIdx = -1;
+      let numIdx = -1;
+      for (let c = 0; c < row.length; c++) {
+        const str = String(row[c] ?? '').trim();
+        if (!str) continue;
+        const parsed = parseAmountCell(row[c]);
+        if (textIdx === -1 && parsed === null) {
+          textIdx = c;
+        } else if (textIdx !== -1 && parsed !== null) {
+          numIdx = c;
+          break;
+        }
+      }
+      if (textIdx !== -1 && numIdx !== -1) {
+        catCol = textIdx;
+        budgetCol = numIdx;
+        dataStartIdx = r;
+        break;
+      }
+    }
+  }
+
+  if (catCol === -1 || budgetCol === -1) return [];
+
+  const totalsByKey = new Map<string, { category: string; budgetCents: number }>();
+
+  for (let r = dataStartIdx; r < nonEmptyRows.length; r++) {
+    const row = nonEmptyRows[r] ?? [];
+    const rawCat = String(row[catCol] ?? '').trim();
+    if (!rawCat) continue;
+
+    const normalizedLabel = normalizeHeaderKey(rawCat);
+    if (!normalizedLabel || BUDGET_SUMMARY_ROW_LABELS.has(normalizedLabel)) {
+      continue;
+    }
+
+    const parsedAmount = parseAmountCell(row[budgetCol]);
+    if (parsedAmount === null) continue;
+
+    const cents = Math.round(parsedAmount * 100);
+    const key = rawCat.toLowerCase();
+    const existing = totalsByKey.get(key);
+    if (existing) {
+      existing.budgetCents += cents;
+    } else {
+      totalsByKey.set(key, { category: rawCat, budgetCents: cents });
+    }
+  }
+
+  return Array.from(totalsByKey.values()).map((entry) => ({
+    category: entry.category,
+    budgetCents: entry.budgetCents,
+    budgetUsd: Math.round(entry.budgetCents) / 100,
+  }));
 }
 
 function parseCatSubcatTab(
@@ -502,6 +647,7 @@ export interface LoadedExpenseWorkspace {
   lookups: ExpenseLookups;
   records: ExpenseRecord[];
   existingIds: Set<string>;
+  budgets: CategoryBudgetRecord[];
 }
 
 export async function fetchExpenseWorkspace(
@@ -532,8 +678,13 @@ export async function fetchExpenseWorkspace(
     }) ??
     null;
 
+  const budgetTabName =
+    sheetTitles.find((t) => normalizeHeaderKey(t) === 'budget') ??
+    sheetTitles.find((t) => normalizeHeaderKey(t).includes('budget')) ??
+    null;
+
   const nonLookupTabs = sheetTitles.filter(
-    (t) => t !== lookUpTabName && t !== catSubcatTabName
+    (t) => t !== lookUpTabName && t !== catSubcatTabName && t !== budgetTabName
   );
 
   const exactLedgerTab = nonLookupTabs.find((t) => {
@@ -551,7 +702,7 @@ export async function fetchExpenseWorkspace(
   const ledgerTabName = matchedLedgerTab || 'Expense_Ledger';
   const ledgerTabExists = Boolean(matchedLedgerTab);
 
-  // Read LookUp, CatSubcat, and Ledger tabs concurrently
+  // Read LookUp, CatSubcat, Budget, and Ledger tabs concurrently
   const readRange = async (tab: string | null, rangeSuffix: string) => {
     if (!tab) return [];
     const safeTab = `'${tab.replace(/'/g, "''")}'`;
@@ -565,14 +716,16 @@ export async function fetchExpenseWorkspace(
     return resp.values ?? [];
   };
 
-  const [lookUpRows, catSubcatRows, ledgerRows] = await Promise.all([
+  const [lookUpRows, catSubcatRows, budgetRows, ledgerRows] = await Promise.all([
     readRange(lookUpTabName, 'A:ZZ'),
     readRange(catSubcatTabName, 'A:ZZ'),
+    readRange(budgetTabName, 'A:ZZ'),
     ledgerTabExists ? readRange(ledgerTabName, 'A:ZZ') : Promise.resolve([]),
   ]);
 
   const baseLookups = parseLookUpTab(lookUpRows);
   const catSubcatMap = parseCatSubcatTab(catSubcatRows, baseLookups.categories);
+  const budgets = parseBudgetTab(budgetRows);
 
   // Determine headers from ledger row 1 or canonical default
   let needsHeader = true;
@@ -716,10 +869,12 @@ export async function fetchExpenseWorkspace(
       columnHeaders,
       lookUpTabName,
       catSubcatTabName,
+      budgetTabName,
     },
     lookups,
     records,
     existingIds,
+    budgets,
   };
 }
 

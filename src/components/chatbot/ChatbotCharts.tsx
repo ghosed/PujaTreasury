@@ -172,6 +172,20 @@ const ComparativeCategoryTooltip: React.FC<{
       <div className="font-semibold text-slate-900">{item.category}</div>
       <div className="mt-1.5 space-y-1 font-mono tabular-nums">
         <div className="flex items-center justify-between gap-5">
+          <span className="font-sans text-slate-600">Budget</span>
+          <span className="font-medium text-slate-900">{formatUsd(item.budgetUsd)}</span>
+        </div>
+        <div className="flex items-center justify-between gap-5">
+          <span className="font-sans text-slate-600">Over \ Under</span>
+          <span
+            className={`font-medium ${
+              item.overUnderCents < 0 ? 'text-red-600' : 'text-emerald-700'
+            }`}
+          >
+            {formatUsd(item.overUnderUsd)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-5 border-t border-slate-100 pt-1">
           <span className="flex items-center gap-1.5 font-sans text-slate-600">
             <span className="inline-block h-2 w-2 rounded-xs bg-[#0f766e]" />
             Expense Ledger ({item.count})
@@ -233,7 +247,17 @@ export const CategoryBreakdownChart: React.FC<{
   }
 
   const chartHeight = Math.max(265, items.length * 40 + 56);
-  const totalDiffUsd = expenseLedgerTotalUsd - bankLedgerTotalUsd;
+  const tableBudgetCents = items.reduce((sum, item) => sum + item.budgetCents, 0);
+  const tableBudgetUsd = Math.round(tableBudgetCents) / 100;
+  const tableExpenseCents = items.reduce((sum, item) => sum + item.totalCents, 0);
+  const tableOverUnderCents = tableBudgetCents - tableExpenseCents;
+  const tableOverUnderUsd = Math.round(tableOverUnderCents) / 100;
+  const tableBankCents = items.reduce((sum, item) => sum + item.bankTotalCents, 0);
+  const tableBankUsd = Math.round(tableBankCents) / 100;
+  const tableBankCount = items.reduce((sum, item) => sum + item.bankCount, 0);
+  const excludedBlankBankCount = Math.max(0, bankExpenseCount - tableBankCount);
+  const excludedBlankBankUsd = Math.max(0, Math.round((bankLedgerTotalUsd - tableBankUsd) * 100) / 100);
+  const totalDiffUsd = expenseLedgerTotalUsd - tableBankUsd;
   const totalDiffPrefix = totalDiffUsd > 0 ? '+' : '';
 
   return (
@@ -243,10 +267,20 @@ export const CategoryBreakdownChart: React.FC<{
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-600">
               <tr className="border-b border-slate-200">
-                <th className="px-3 py-2 font-medium">Category</th>
-                <th className="px-3 py-2 text-right font-medium">Expense Ledger</th>
-                <th className="px-3 py-2 text-right font-medium">Bank Ledger</th>
-                <th className="px-3 py-2 text-right font-medium">Diff (Exp − Bank)</th>
+                <th className="px-3 py-2 font-medium whitespace-nowrap">Category</th>
+                <th className="px-3 py-2 text-right font-medium whitespace-nowrap">Budget</th>
+                <th className="px-3 py-2 text-right font-medium whitespace-nowrap">
+                  Over \ Under
+                </th>
+                <th className="px-3 py-2 text-right font-medium whitespace-nowrap">
+                  Expense Ledger
+                </th>
+                <th className="px-3 py-2 text-right font-medium whitespace-nowrap">
+                  Bank Ledger
+                </th>
+                <th className="px-3 py-2 text-right font-medium whitespace-nowrap">
+                  Diff (Exp − Bank)
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -262,23 +296,33 @@ export const CategoryBreakdownChart: React.FC<{
                       isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'
                     }`}
                   >
-                    <td className="px-3 py-2 font-medium text-slate-900">
+                    <td className="px-3 py-2 font-medium text-slate-900 whitespace-nowrap">
                       {item.category}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900">
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                      {formatUsd(item.budgetUsd)}
+                    </td>
+                    <td
+                      className={`px-3 py-2 text-right font-mono font-medium tabular-nums whitespace-nowrap ${
+                        item.overUnderCents < 0 ? 'text-red-600' : 'text-emerald-700'
+                      }`}
+                    >
+                      {formatUsd(item.overUnderUsd)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
                       <span>{formatUsd(item.totalUsd)}</span>
                       <span className="ml-1.5 text-[11px] text-slate-400">
                         ({item.count})
                       </span>
                     </td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-800">
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
                       <span>{formatUsd(item.bankTotalUsd)}</span>
                       <span className="ml-1.5 text-[11px] text-slate-400">
                         ({item.bankCount})
                       </span>
                     </td>
                     <td
-                      className={`px-3 py-2 text-right font-mono tabular-nums ${
+                      className={`px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap ${
                         item.varianceCents === 0
                           ? 'text-slate-500'
                           : item.varianceCents > 0
@@ -295,21 +339,33 @@ export const CategoryBreakdownChart: React.FC<{
             </tbody>
             <tfoot className="border-t border-slate-200 bg-slate-50 font-semibold text-slate-900">
               <tr>
-                <td className="px-3 py-2">Total ({items.length} categories)</td>
-                <td className="px-3 py-2 text-right font-mono tabular-nums text-teal-800">
+                <td className="px-3 py-2 whitespace-nowrap">
+                  Total ({items.length} categories)
+                </td>
+                <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                  {formatUsd(tableBudgetUsd)}
+                </td>
+                <td
+                  className={`px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap ${
+                    tableOverUnderCents < 0 ? 'text-red-600' : 'text-emerald-700'
+                  }`}
+                >
+                  {formatUsd(tableOverUnderUsd)}
+                </td>
+                <td className="px-3 py-2 text-right font-mono tabular-nums text-teal-800 whitespace-nowrap">
                   {formatUsd(expenseLedgerTotalUsd)}
                   <span className="ml-1.5 text-[11px] font-normal text-slate-500">
                     ({expenseCount})
                   </span>
                 </td>
-                <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900">
-                  {formatUsd(bankLedgerTotalUsd)}
+                <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                  {formatUsd(tableBankUsd)}
                   <span className="ml-1.5 text-[11px] font-normal text-slate-500">
-                    ({bankExpenseCount})
+                    ({tableBankCount})
                   </span>
                 </td>
                 <td
-                  className={`px-3 py-2 text-right font-mono tabular-nums ${
+                  className={`px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap ${
                     Math.abs(totalDiffUsd) < 0.005
                       ? 'text-slate-600'
                       : totalDiffUsd > 0
@@ -405,45 +461,75 @@ export const CategoryBreakdownChart: React.FC<{
         </div>
       )}
 
-      {/* Totals Verification Footer matching Expense & Bank Ledger KPIs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#0f766e]" />
-            <span className="text-slate-600">Expense Ledger Total:</span>
-            <span className="font-mono font-semibold tabular-nums text-slate-900">
-              {formatUsd(expenseLedgerTotalUsd)}
-            </span>
-            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-              ({expenseCount})
-            </span>
+      {/* Totals Verification Footer */}
+      <div className="space-y-1.5 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-4">
+            {tableBudgetCents > 0 && (
+              <>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-600">Budget Total:</span>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900">
+                    {formatUsd(tableBudgetUsd)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-600">Over \ Under:</span>
+                  <span
+                    className={`font-mono font-semibold tabular-nums ${
+                      tableOverUnderCents < 0 ? 'text-red-600' : 'text-emerald-700'
+                    }`}
+                  >
+                    {formatUsd(tableOverUnderUsd)}
+                  </span>
+                </div>
+              </>
+            )}
+            <div className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#0f766e]" />
+              <span className="text-slate-600">Expense Ledger Total:</span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900">
+                {formatUsd(expenseLedgerTotalUsd)}
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                ({expenseCount})
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#334155]" />
+              <span className="text-slate-600">
+                {excludedBlankBankCount > 0 ? 'Categorized Bank Total:' : 'Bank Ledger Total:'}
+              </span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900">
+                {formatUsd(tableBankUsd)}
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                ({tableBankCount})
+              </span>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#334155]" />
-            <span className="text-slate-600">Bank Ledger Total:</span>
-            <span className="font-mono font-semibold tabular-nums text-slate-900">
-              {formatUsd(bankLedgerTotalUsd)}
-            </span>
-            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-              ({bankExpenseCount})
+          <div className="font-mono text-[11px] tabular-nums text-slate-600">
+            Diff (Exp − Bank):{' '}
+            <span
+              className={`font-semibold ${
+                Math.abs(totalDiffUsd) < 0.005
+                  ? 'text-slate-700'
+                  : totalDiffUsd > 0
+                    ? 'text-teal-700'
+                    : 'text-amber-700'
+              }`}
+            >
+              {totalDiffPrefix}
+              {formatUsd(totalDiffUsd)}
             </span>
           </div>
         </div>
-        <div className="font-mono text-[11px] tabular-nums text-slate-600">
-          Diff (Exp − Bank):{' '}
-          <span
-            className={`font-semibold ${
-              Math.abs(totalDiffUsd) < 0.005
-                ? 'text-slate-700'
-                : totalDiffUsd > 0
-                  ? 'text-teal-700'
-                  : 'text-amber-700'
-            }`}
-          >
-            {totalDiffPrefix}
-            {formatUsd(totalDiffUsd)}
-          </span>
-        </div>
+        {excludedBlankBankCount > 0 && (
+          <div className="border-t border-slate-200/80 pt-1 text-[11px] text-slate-500 font-mono tabular-nums">
+            Excludes {excludedBlankBankCount} blank-category Bank row
+            {excludedBlankBankCount === 1 ? '' : 's'} ({formatUsd(excludedBlankBankUsd)}) · Full Bank Ledger Total: {formatUsd(bankLedgerTotalUsd)} ({bankExpenseCount})
+          </div>
+        )}
       </div>
     </div>
   );

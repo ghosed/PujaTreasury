@@ -12,10 +12,7 @@ import {
 import { AllocationSummary } from '../types/reconciliation';
 import { NormalizedTransaction, AccountType } from '../types/statement';
 import { bankEntryKey, MULTIPLE_CATEGORY_LABEL } from '../utils/reconAllocations';
-import {
-  normalizeBankExpenseCategory,
-  UNCATEGORIZED_CATEGORY_LABEL,
-} from '../utils/statementProcessor';
+import { normalizeBankExpenseCategory } from '../utils/statementProcessor';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { ReconLinkCell } from './ReconLinkCell';
 import { TablePagination } from './TablePagination';
@@ -448,17 +445,10 @@ export const TransactionGrid: React.FC<TransactionGridProps> = ({
                       const currentCat = isMultipleFromLinks
                         ? MULTIPLE_CATEGORY_LABEL
                         : normalizeBankExpenseCategory(tx.transactionType, tx.category);
-                      const baseTypeOptions =
+                      const typeOptions =
                         tx.transactionType === 'Income'
                           ? incomeCategoryOptions
                           : expenseCategoryOptions;
-                      const typeOptions =
-                        tx.transactionType === 'Expense' &&
-                        !baseTypeOptions.some(
-                          (c) => c.toLowerCase() === UNCATEGORIZED_CATEGORY_LABEL.toLowerCase()
-                        )
-                          ? [...baseTypeOptions, UNCATEGORIZED_CATEGORY_LABEL]
-                          : baseTypeOptions;
                       const rowCatOptions =
                         currentCat &&
                         !typeOptions.some(
@@ -490,7 +480,7 @@ export const TransactionGrid: React.FC<TransactionGridProps> = ({
                           }
                           className="w-[140px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800 focus:border-teal-700 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {tx.transactionType === 'Income' && <option value="">—</option>}
+                          <option value="">—</option>
                           {rowCatOptions.map((cat) => (
                             <option key={cat} value={cat}>
                               {cat}

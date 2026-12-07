@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ChatbotFilters } from '../src/types/chatbot';
-import { ExpenseLookups, ExpenseRecord } from '../src/types/expense';
+import { CategoryBudgetRecord, ExpenseLookups, ExpenseRecord } from '../src/types/expense';
 import { NormalizedTransaction } from '../src/types/statement';
-import { buildLedgerSnapshot, computeDashboardAnalytics } from '../src/utils/chatbotAnalytics';
+import { parseBudgetTab } from '../src/services/expenseSheets';
+import {
+  buildCategoryComparisonCsvRows,
+  buildLedgerSnapshot,
+  CATEGORY_COMPARISON_CSV_COLUMNS,
+  computeDashboardAnalytics,
+} from '../src/utils/chatbotAnalytics';
 
 const DEFAULT_FILTERS: ChatbotFilters = {
   ledgerScope: 'All',
@@ -70,7 +76,29 @@ function makeBankTx(overrides: Partial<NormalizedTransaction> = {}): NormalizedT
   };
 }
 
-test('comparative categoryBreakdown groups blank Expense and Bank categories under Uncategorized and matches ledger totals', () => {
+test('parseBudgetTab parses headered, formatted, multi-row, and headerless Budget tabs while ignoring Total rows', () => {
+  const headered = parseBudgetTab([
+    ['Category', 'Budget'],
+    ['Food', 500],
+    ['Resources', '$250.50'],
+    ['Food', 100],
+    ['Total', 850.5],
+  ]);
+  assert.deepEqual(headered, [
+    { category: 'Food', budgetCents: 60000, budgetUsd: 600 },
+    { category: 'Resources', budgetCents: 25050, budgetUsd: 250.5 },
+  ]);
+
+  const headerless = parseBudgetTab([
+    ['Decoration', '$400.00'],
+    ['Grand Total', '$400.00'],
+  ]);
+  assert.deepEqual(headerless, [
+    { category: 'Decoration', budgetCents: 40000, budgetUsd: 400 },
+  ]);
+});
+
+test('comparative categoryBreakdown shows Uncategorized from Expense Ledger only, excludes blank Bank rows, and computes Budget, Over \\ Under & Puja/Regular KPIs', () => {
   const expenses: ExpenseRecord[] = [
     makeExpense({ expId: 'E1', amount: 120.5, category: 'Food', subCategory: 'Prasad' }),
     makeExpense({ expId: 'E2', amount: 45.25, category: '   ', status: 'Pending' }),
@@ -86,10 +114,40 @@ test('comparative categoryBreakdown groups blank Expense and Bank categories und
   const bankRegular: NormalizedTransaction[] = [
     makeBankTx({ uniqueId: 'BR1', amount: -210, category: 'Decoration' }),
     makeBankTx({ uniqueId: 'BR2', amount: -99, category: 'Food', reviewStatus: 'discarded' }),
+    makeBankTx({ uniqueId: 'BR3', amount: -30, category: 'Uncategorized' }),
   ];
 
-  const snapshot = buildLedgerSnapshot(expenses, LOOKUPS, bankPuja, bankRegular, DEFAULT_FILTERS);
+  const budgets: CategoryBudgetRecord[] = [
+    { category: 'Food', budgetCents: 20000, budgetUsd: 200 },
+    { category: 'Resources', budgetCents: 25000, budgetUsd: 250 },
+    { category: 'Marketing', budgetCents: 15000, budgetUsd: 150 },
+  ];
+
+  const snapshot = buildLedgerSnapshot(
+    expenses,
+    LOOKUPS,
+    bankPuja,
+    bankRegular,
+    DEFAULT_FILTERS,
+    budgets
+  );
   const analytics = computeDashboardAnalytics(snapshot, DEFAULT_FILTERS);
+
+  // Blank and legacy Uncategorized Bank rows remain blank in snapshot
+  const bp2 = snapshot.bankTransactions.find((b) => b.uniqueId === 'BP2');
+  const br3 = snapshot.bankTransactions.find((b) => b.uniqueId === 'BR3');
+  assert.equal(bp2?.category, '');
+  assert.equal(br3?.category, '');
+
+  // Bank KPI split by Puja vs Regular (overall & unlinked)
+  assert.equal(analytics.kpis.bankPujaExpenseCount, 2);
+  assert.equal(analytics.kpis.bankPujaExpenseCents, 10000 + 7540);
+  assert.equal(analytics.kpis.bankRegularExpenseCount, 2);
+  assert.equal(analytics.kpis.bankRegularExpenseCents, 21000 + 3000);
+  assert.equal(analytics.kpis.bankPujaUnlinkedCount, 1);
+  assert.equal(analytics.kpis.bankPujaUnlinkedCents, 7540);
+  assert.equal(analytics.kpis.bankRegularUnlinkedCount, 2);
+  assert.equal(analytics.kpis.bankRegularUnlinkedCents, 21000 + 3000);
 
   // Sum of Expense category breakdown MUST equal KPI expenseTotalCents
   const sumExpCategoryCents = analytics.categoryBreakdown.reduce(
@@ -99,35 +157,97 @@ test('comparative categoryBreakdown groups blank Expense and Bank categories und
   assert.equal(sumExpCategoryCents, analytics.kpis.expenseTotalCents);
   assert.equal(analytics.kpis.expenseTotalCents, 12050 + 4525 + 30000);
 
-  // Sum of Bank category breakdown MUST equal KPI bankExpenseTotalCents (discarded and Income excluded)
+  // KPI bankExpenseTotalCents includes all non-discarded Bank Expenses (including blank categories)
+  assert.equal(analytics.kpis.bankExpenseTotalCents, 10000 + 7540 + 21000 + 3000);
+
+  // Sum of Bank category breakdown only includes categorized Bank Expenses (excludes blank BP2 and BR3)
   const sumBankCategoryCents = analytics.categoryBreakdown.reduce(
     (sum, item) => sum + item.bankTotalCents,
     0
   );
-  assert.equal(sumBankCategoryCents, analytics.kpis.bankExpenseTotalCents);
-  assert.equal(analytics.kpis.bankExpenseTotalCents, 10000 + 7540 + 21000);
+  assert.equal(sumBankCategoryCents, 10000 + 21000);
 
-  // Case-insensitive merge ("food" -> "Food")
+  // Case-insensitive merge ("food" -> "Food") + Under budget (Budget 200 - Exp 120.50 = +79.50)
   const food = analytics.categoryBreakdown.find((c) => c.category === 'Food');
   assert.ok(food);
+  assert.equal(food.budgetCents, 20000);
+  assert.equal(food.overUnderCents, 20000 - 12050);
   assert.equal(food.totalCents, 12050);
   assert.equal(food.bankTotalCents, 10000);
   assert.equal(food.varianceCents, 2050);
 
-  // Uncategorized merges blank Expense & blank Bank rows
+  // Over budget: Resources (Budget 250 - Exp 300 = -50 -> negative / red)
+  const resources = analytics.categoryBreakdown.find((c) => c.category === 'Resources');
+  assert.ok(resources);
+  assert.equal(resources.budgetCents, 25000);
+  assert.equal(resources.overUnderCents, -5000);
+
+  // Budgeted category with $0 spend still appears (Budget 150 - Exp 0 = +150)
+  const marketing = analytics.categoryBreakdown.find((c) => c.category === 'Marketing');
+  assert.ok(marketing);
+  assert.equal(marketing.budgetCents, 15000);
+  assert.equal(marketing.overUnderCents, 15000);
+  assert.equal(marketing.totalCents, 0);
+
+  // Uncategorized ONLY contains Expense Ledger uncategorized rows (Bank count & total are 0)
   const uncat = analytics.categoryBreakdown.find((c) => c.category === 'Uncategorized');
   assert.ok(uncat);
   assert.equal(uncat.count, 1);
   assert.equal(uncat.totalCents, 4525);
-  assert.equal(uncat.bankCount, 1);
-  assert.equal(uncat.bankTotalCents, 7540);
-  assert.equal(uncat.varianceCents, 4525 - 7540);
+  assert.equal(uncat.budgetCents, 0);
+  assert.equal(uncat.overUnderCents, -4525);
+  assert.equal(uncat.bankCount, 0);
+  assert.equal(uncat.bankTotalCents, 0);
+  assert.equal(uncat.varianceCents, 4525);
 
-  // Bank-only category appears too
+  // Bank-only categorized row still appears
   const deco = analytics.categoryBreakdown.find((c) => c.category === 'Decoration');
   assert.ok(deco);
   assert.equal(deco.count, 0);
   assert.equal(deco.totalCents, 0);
   assert.equal(deco.bankCount, 1);
   assert.equal(deco.bankTotalCents, 21000);
+
+  // CSV export columns & rows match Table View plus exact Total row
+  assert.deepEqual(CATEGORY_COMPARISON_CSV_COLUMNS, [
+    'Category',
+    'Budget',
+    'Over \\ Under',
+    'Expense Ledger',
+    'Expense Count',
+    'Bank Ledger',
+    'Bank Count',
+    'Diff (Exp - Bank)',
+  ]);
+  const csvRows = buildCategoryComparisonCsvRows(analytics.categoryBreakdown);
+  assert.equal(csvRows.length, analytics.categoryBreakdown.length + 1);
+  const totalRow = csvRows[csvRows.length - 1];
+  assert.equal(totalRow.Category, `Total (${analytics.categoryBreakdown.length} categories)`);
+  assert.equal(totalRow.Budget, '600.00');
+  assert.equal(totalRow['Over \\ Under'], '134.25');
+  assert.equal(totalRow['Expense Ledger'], '465.75');
+  assert.equal(totalRow['Expense Count'], 3);
+  assert.equal(totalRow['Bank Ledger'], '310.00');
+  assert.equal(totalRow['Bank Count'], 2);
+  assert.equal(totalRow['Diff (Exp - Bank)'], '155.75');
+});
+
+test('comparative categoryBreakdown omits Uncategorized row when only Bank has blank categories', () => {
+  const expenses: ExpenseRecord[] = [
+    makeExpense({ expId: 'E1', amount: 80, category: 'Food' }),
+  ];
+  const bankPuja: NormalizedTransaction[] = [
+    makeBankTx({ uniqueId: 'BP1', amount: -80, category: 'Food' }),
+    makeBankTx({ uniqueId: 'BP2', amount: -50, category: '' }),
+  ];
+
+  const snapshot = buildLedgerSnapshot(expenses, LOOKUPS, bankPuja, [], DEFAULT_FILTERS);
+  const analytics = computeDashboardAnalytics(snapshot, DEFAULT_FILTERS);
+
+  assert.equal(
+    analytics.categoryBreakdown.find((c) => c.category === 'Uncategorized'),
+    undefined
+  );
+  assert.equal(analytics.categoryBreakdown.length, 1);
+  assert.equal(analytics.categoryBreakdown[0].category, 'Food');
 });

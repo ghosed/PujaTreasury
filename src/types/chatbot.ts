@@ -54,6 +54,12 @@ export interface SnapshotCatSubcatRow {
   subCategory: string;
 }
 
+export interface SnapshotCategoryBudgetRow {
+  category: string;
+  budgetCents: number;
+  budgetUsd: number;
+}
+
 export interface LedgerSnapshotPayload {
   loadedAt: string;
   filters: ChatbotFilters;
@@ -62,6 +68,7 @@ export interface LedgerSnapshotPayload {
   catSubcats: SnapshotCatSubcatRow[];
   categories: string[];
   pujas: string[];
+  categoryBudgets?: SnapshotCategoryBudgetRow[];
 }
 
 export type DynamicChartType = 'bar' | 'pie' | 'line';
@@ -124,6 +131,10 @@ export interface ChatApiResponse {
 
 export interface CategoryBreakdownItem {
   category: string;
+  budgetCents: number;
+  budgetUsd: number;
+  overUnderCents: number;
+  overUnderUsd: number;
   count: number;
   totalCents: number;
   totalUsd: number;
@@ -192,6 +203,12 @@ export interface DashboardAnalyticsResult {
     bankExpenseCount: number;
     bankExpenseTotalCents: number;
     bankExpenseTotalUsd: number;
+    bankPujaExpenseCount: number;
+    bankPujaExpenseCents: number;
+    bankPujaExpenseUsd: number;
+    bankRegularExpenseCount: number;
+    bankRegularExpenseCents: number;
+    bankRegularExpenseUsd: number;
     bankIncomeCount: number;
     bankIncomeTotalUsd: number;
     bankLinkedCount: number;
@@ -199,6 +216,12 @@ export interface DashboardAnalyticsResult {
     bankUnlinkedCount: number;
     bankUnlinkedCents: number;
     bankUnlinkedUsd: number;
+    bankPujaUnlinkedCount: number;
+    bankPujaUnlinkedCents: number;
+    bankPujaUnlinkedUsd: number;
+    bankRegularUnlinkedCount: number;
+    bankRegularUnlinkedCents: number;
+    bankRegularUnlinkedUsd: number;
     expenseLinkedCount: number;
     expenseLinkedUsd: number;
     expenseUnlinkedCount: number;

@@ -33,6 +33,12 @@ export interface ExpenseLookups {
   catSubcatMap: Record<string, string[]>;
 }
 
+export interface CategoryBudgetRecord {
+  category: string;
+  budgetCents: number;
+  budgetUsd: number;
+}
+
 export interface ExpenseSheetMeta {
   spreadsheetId: string;
   spreadsheetTitle: string;
@@ -47,6 +53,7 @@ export interface ExpenseSheetMeta {
   columnHeaders: string[];
   lookUpTabName: string | null;
   catSubcatTabName: string | null;
+  budgetTabName?: string | null;
 }
 
 export interface ExpenseCsvColumnMapping {

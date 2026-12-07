@@ -9,8 +9,9 @@ import {
   SnapshotExpenseRow,
   SourceBreakdownItem,
 } from '../types/chatbot';
-import { ExpenseLookups, ExpenseRecord } from '../types/expense';
+import { CategoryBudgetRecord, ExpenseLookups, ExpenseRecord } from '../types/expense';
 import { AccountType, NormalizedTransaction } from '../types/statement';
+import { isUncategorizedCategory, normalizeBankExpenseCategory } from './statementProcessor';
 
 export function formatUsdFromCents(cents: number): string {
   const value = cents / 100;
@@ -55,7 +56,8 @@ export function buildLedgerSnapshot(
   lookups: ExpenseLookups,
   bankPujaTransactions: NormalizedTransaction[],
   bankRegularTransactions: NormalizedTransaction[],
-  filters: ChatbotFilters
+  filters: ChatbotFilters,
+  categoryBudgets: CategoryBudgetRecord[] = []
 ): LedgerSnapshotPayload {
   const expenseRows: SnapshotExpenseRow[] = expenses.map((rec) => {
     const amountCents = Math.round(rec.amount * 100);
@@ -99,7 +101,7 @@ export function buildLedgerSnapshot(
       source: tx.source.trim() || 'Other',
       targetId,
       isRecon: tx.isRecon === 'Yes' ? 'Yes' : 'No',
-      category: (tx.category ?? '').trim() || 'Uncategorized',
+      category: normalizeBankExpenseCategory(tx.transactionType, tx.category),
       isLinked: targetId !== '',
     };
   };
@@ -128,6 +130,11 @@ export function buildLedgerSnapshot(
     catSubcats,
     categories: lookups.categories,
     pujas: lookups.pujas,
+    categoryBudgets: categoryBudgets.map((b) => ({
+      category: b.category.trim(),
+      budgetCents: b.budgetCents,
+      budgetUsd: centsToUsd(b.budgetCents),
+    })),
   };
 }
 
@@ -212,21 +219,43 @@ export function computeDashboardAnalytics(
     }
   }
 
-  // Bank KPIs
+  // Bank KPIs (overall + Puja / Regular split)
   let bankExpenseTotalCents = 0;
+  let bankPujaExpenseCount = 0;
+  let bankPujaExpenseCents = 0;
+  let bankRegularExpenseCount = 0;
+  let bankRegularExpenseCents = 0;
   let bankLinkedCount = 0;
   let bankLinkedCents = 0;
   let bankUnlinkedCount = 0;
   let bankUnlinkedCents = 0;
+  let bankPujaUnlinkedCount = 0;
+  let bankPujaUnlinkedCents = 0;
+  let bankRegularUnlinkedCount = 0;
+  let bankRegularUnlinkedCents = 0;
 
   for (const bank of filteredBankExpenses) {
     bankExpenseTotalCents += bank.absAmountCents;
+    if (bank.accountTab === 'Puja') {
+      bankPujaExpenseCount++;
+      bankPujaExpenseCents += bank.absAmountCents;
+    } else {
+      bankRegularExpenseCount++;
+      bankRegularExpenseCents += bank.absAmountCents;
+    }
     if (bank.isLinked) {
       bankLinkedCount++;
       bankLinkedCents += bank.absAmountCents;
     } else {
       bankUnlinkedCount++;
       bankUnlinkedCents += bank.absAmountCents;
+      if (bank.accountTab === 'Puja') {
+        bankPujaUnlinkedCount++;
+        bankPujaUnlinkedCents += bank.absAmountCents;
+      } else {
+        bankRegularUnlinkedCount++;
+        bankRegularUnlinkedCents += bank.absAmountCents;
+      }
     }
   }
 
@@ -251,6 +280,7 @@ export function computeDashboardAnalytics(
   }
   interface CatAccum {
     category: string;
+    budgetCents: number;
     count: number;
     totalCents: number;
     paidCents: number;
@@ -294,6 +324,7 @@ export function computeDashboardAnalytics(
     if (!entry) {
       entry = {
         category: label,
+        budgetCents: 0,
         count: 0,
         totalCents: 0,
         paidCents: 0,
@@ -312,6 +343,19 @@ export function computeDashboardAnalytics(
     }
     return entry;
   };
+
+  for (const budgetRow of snapshot.categoryBudgets ?? []) {
+    const trimmedBudgetCat = budgetRow.category.trim();
+    if (!trimmedBudgetCat) continue;
+    const cents = Number.isFinite(budgetRow.budgetCents)
+      ? Math.round(budgetRow.budgetCents)
+      : Math.round((budgetRow.budgetUsd ?? 0) * 100);
+    if (cents === 0 && !catMap.has(resolveCategoryBucket(trimmedBudgetCat).key)) {
+      continue;
+    }
+    const entry = ensureCatEntry(trimmedBudgetCat);
+    entry.budgetCents += cents;
+  }
 
   for (const exp of filteredExpenses) {
     const entry = ensureCatEntry(exp.category);
@@ -350,7 +394,11 @@ export function computeDashboardAnalytics(
   }
 
   for (const bank of filteredBankExpenses) {
-    const entry = ensureCatEntry(bank.category);
+    const trimmedBankCategory = bank.category.trim();
+    if (!trimmedBankCategory || isUncategorizedCategory(trimmedBankCategory)) {
+      continue;
+    }
+    const entry = ensureCatEntry(trimmedBankCategory);
     entry.bankCount++;
     entry.bankTotalCents += bank.absAmountCents;
     if (bank.isLinked) {
@@ -365,8 +413,13 @@ export function computeDashboardAnalytics(
   const categoryBreakdown: CategoryBreakdownItem[] = Array.from(catMap.values())
     .map((c) => {
       const varianceCents = c.totalCents - c.bankTotalCents;
+      const overUnderCents = c.budgetCents - c.totalCents;
       return {
         category: c.category,
+        budgetCents: c.budgetCents,
+        budgetUsd: centsToUsd(c.budgetCents),
+        overUnderCents,
+        overUnderUsd: centsToUsd(overUnderCents),
         count: c.count,
         totalCents: c.totalCents,
         totalUsd: centsToUsd(c.totalCents),
@@ -404,9 +457,12 @@ export function computeDashboardAnalytics(
     })
     .sort((a, b) => {
       const maxDiff =
-        Math.max(b.totalCents, b.bankTotalCents) - Math.max(a.totalCents, a.bankTotalCents);
+        Math.max(b.totalCents, b.bankTotalCents, b.budgetCents) -
+        Math.max(a.totalCents, a.bankTotalCents, a.budgetCents);
       if (maxDiff !== 0) return maxDiff;
-      const sumDiff = b.totalCents + b.bankTotalCents - (a.totalCents + a.bankTotalCents);
+      const sumDiff =
+        b.totalCents + b.bankTotalCents + b.budgetCents -
+        (a.totalCents + a.bankTotalCents + a.budgetCents);
       if (sumDiff !== 0) return sumDiff;
       return a.category.localeCompare(b.category);
     });
@@ -576,6 +632,12 @@ export function computeDashboardAnalytics(
       bankExpenseCount: filteredBankExpenses.length,
       bankExpenseTotalCents,
       bankExpenseTotalUsd: centsToUsd(bankExpenseTotalCents),
+      bankPujaExpenseCount,
+      bankPujaExpenseCents,
+      bankPujaExpenseUsd: centsToUsd(bankPujaExpenseCents),
+      bankRegularExpenseCount,
+      bankRegularExpenseCents,
+      bankRegularExpenseUsd: centsToUsd(bankRegularExpenseCents),
       bankIncomeCount,
       bankIncomeTotalUsd: centsToUsd(bankIncomeCents),
       bankLinkedCount,
@@ -583,6 +645,12 @@ export function computeDashboardAnalytics(
       bankUnlinkedCount,
       bankUnlinkedCents,
       bankUnlinkedUsd: centsToUsd(bankUnlinkedCents),
+      bankPujaUnlinkedCount,
+      bankPujaUnlinkedCents,
+      bankPujaUnlinkedUsd: centsToUsd(bankPujaUnlinkedCents),
+      bankRegularUnlinkedCount,
+      bankRegularUnlinkedCents,
+      bankRegularUnlinkedUsd: centsToUsd(bankRegularUnlinkedCents),
       expenseLinkedCount,
       expenseLinkedUsd: centsToUsd(expenseLinkedCents),
       expenseUnlinkedCount,
@@ -600,6 +668,62 @@ export function computeDashboardAnalytics(
     filteredExpenses,
     filteredBankExpenses,
   };
+}
+
+export const CATEGORY_COMPARISON_CSV_COLUMNS = [
+  'Category',
+  'Budget',
+  'Over \\ Under',
+  'Expense Ledger',
+  'Expense Count',
+  'Bank Ledger',
+  'Bank Count',
+  'Diff (Exp - Bank)',
+];
+
+export function buildCategoryComparisonCsvRows(
+  items: CategoryBreakdownItem[]
+): Array<Record<string, string | number>> {
+  let totalBudgetCents = 0;
+  let totalExpCents = 0;
+  let totalExpCount = 0;
+  let totalBankCents = 0;
+  let totalBankCount = 0;
+
+  const rows: Array<Record<string, string | number>> = items.map((item) => {
+    totalBudgetCents += item.budgetCents;
+    totalExpCents += item.totalCents;
+    totalExpCount += item.count;
+    totalBankCents += item.bankTotalCents;
+    totalBankCount += item.bankCount;
+    return {
+      Category: item.category,
+      Budget: item.budgetUsd.toFixed(2),
+      'Over \\ Under': item.overUnderUsd.toFixed(2),
+      'Expense Ledger': item.totalUsd.toFixed(2),
+      'Expense Count': item.count,
+      'Bank Ledger': item.bankTotalUsd.toFixed(2),
+      'Bank Count': item.bankCount,
+      'Diff (Exp - Bank)': item.varianceUsd.toFixed(2),
+    };
+  });
+
+  if (items.length > 0) {
+    const totalOverUnderCents = totalBudgetCents - totalExpCents;
+    const totalDiffCents = totalExpCents - totalBankCents;
+    rows.push({
+      Category: `Total (${items.length} categories)`,
+      Budget: centsToUsd(totalBudgetCents).toFixed(2),
+      'Over \\ Under': centsToUsd(totalOverUnderCents).toFixed(2),
+      'Expense Ledger': centsToUsd(totalExpCents).toFixed(2),
+      'Expense Count': totalExpCount,
+      'Bank Ledger': centsToUsd(totalBankCents).toFixed(2),
+      'Bank Count': totalBankCount,
+      'Diff (Exp - Bank)': centsToUsd(totalDiffCents).toFixed(2),
+    });
+  }
+
+  return rows;
 }
 
 export function exportRowsToCsv(

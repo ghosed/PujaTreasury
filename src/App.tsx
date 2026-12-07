@@ -31,6 +31,7 @@ import { CheckRecord } from './types/check';
 import {
   extractNotes,
   findBankRuleBackfillUpdates,
+  isUncategorizedCategory,
   normalizeBankExpenseCategory,
   processStatements,
   resolveCheckLedgerDescription,
@@ -384,7 +385,7 @@ export default function App() {
           loadedReconLinks?.links ?? []
         );
 
-        const mergeUncategorizedExpenseRule = (
+        const mergeClearUncategorizedBankRule = (
           rows: NormalizedTransaction[],
           existingPatches: typeof plan.bankUpdatesByTab.Puja
         ) => {
@@ -392,30 +393,29 @@ export default function App() {
           for (const p of existingPatches) {
             patchByRow.set(p.sheetRowNumber, { ...p });
           }
-          let uncategorizedAdded = 0;
+          let uncategorizedCleared = 0;
           for (const tx of rows) {
             if (!tx.sheetRowNumber || tx.sheetRowNumber < 1) continue;
-            if (tx.transactionType !== 'Expense') continue;
-            if ((tx.category ?? '').trim() !== '') continue;
+            if (!isUncategorizedCategory(tx.category)) continue;
             const existing = patchByRow.get(tx.sheetRowNumber);
-            if (existing?.category?.trim()) continue;
+            if (existing?.category && !isUncategorizedCategory(existing.category)) continue;
             patchByRow.set(tx.sheetRowNumber, {
               ...(existing ?? { sheetRowNumber: tx.sheetRowNumber }),
-              category: UNCATEGORIZED_CATEGORY_LABEL,
+              category: '',
             });
-            uncategorizedAdded++;
+            uncategorizedCleared++;
           }
           return {
             patches: Array.from(patchByRow.values()),
-            uncategorizedAdded,
+            uncategorizedCleared,
           };
         };
 
-        const pujaMerged = mergeUncategorizedExpenseRule(
+        const pujaMerged = mergeClearUncategorizedBankRule(
           pujaLoaded.transactions,
           plan.bankUpdatesByTab.Puja
         );
-        const regularMerged = mergeUncategorizedExpenseRule(
+        const regularMerged = mergeClearUncategorizedBankRule(
           regularLoaded.transactions,
           plan.bankUpdatesByTab.Regular
         );
@@ -424,8 +424,8 @@ export default function App() {
         const hasLinkedBankUpdates =
           plan.bankUpdatesByTab.Puja.length > 0 ||
           plan.bankUpdatesByTab.Regular.length > 0;
-        const uncategorizedBackfilled =
-          pujaMerged.uncategorizedAdded + regularMerged.uncategorizedAdded;
+        const uncategorizedCleared =
+          pujaMerged.uncategorizedCleared + regularMerged.uncategorizedCleared;
         const expPatches = plan.expenseUpdates;
 
         let bankUpdated = 0;
@@ -526,15 +526,15 @@ export default function App() {
         if (!options?.silent && (bankUpdated > 0 || expenseUpdated > 0)) {
           if (hasLinkedBankUpdates || expenseUpdated > 0) {
             const uncatSuffix =
-              uncategorizedBackfilled > 0
-                ? ` Assigned "${UNCATEGORIZED_CATEGORY_LABEL}" to ${uncategorizedBackfilled.toLocaleString()} blank Bank Expense row(s).`
+              uncategorizedCleared > 0
+                ? ` Cleared "${UNCATEGORIZED_CATEGORY_LABEL}" category (left blank) on ${uncategorizedCleared.toLocaleString()} Bank row(s).`
                 : '';
             setReconcileMessage(
               `Enforced linked reconciliation rule: set Is_Recon="Yes" and synced Category / Recon Source across ${bankUpdated.toLocaleString()} Bank row(s) and ${expenseUpdated.toLocaleString()} Expense row(s).${uncatSuffix}`
             );
-          } else if (uncategorizedBackfilled > 0) {
+          } else if (uncategorizedCleared > 0) {
             setReconcileMessage(
-              `Assigned "${UNCATEGORIZED_CATEGORY_LABEL}" to ${uncategorizedBackfilled.toLocaleString()} blank Bank Expense row(s) across Puja and Regular.`
+              `Cleared "${UNCATEGORIZED_CATEGORY_LABEL}" category (left blank) on ${uncategorizedCleared.toLocaleString()} Bank row(s) across Puja and Regular.`
             );
           }
         }
@@ -1105,7 +1105,7 @@ export default function App() {
       await loadSheetLedger(account, token);
       setReconcileMessage(
         updatedCount > 0
-          ? `Applied updated Check Description, Reference #, Source, Category (Uncategorized), and Notes rules to ${updatedCount.toLocaleString()} row(s) in "${account}".`
+          ? `Applied updated Check Description, Reference #, Source, Category (clear "Uncategorized"), and Notes rules to ${updatedCount.toLocaleString()} row(s) in "${account}".`
           : `Initialized the "Notes" column header in "${account}".`
       );
     } catch (err) {
@@ -1488,12 +1488,7 @@ export default function App() {
       bankLookupCategories.expenseCategories.length > 0
         ? [...bankLookupCategories.expenseCategories]
         : [...expenseCategories];
-    if (
-      !base.some((c) => c.toLowerCase() === UNCATEGORIZED_CATEGORY_LABEL.toLowerCase())
-    ) {
-      base.push(UNCATEGORIZED_CATEGORY_LABEL);
-    }
-    return base;
+    return base.filter((c) => !isUncategorizedCategory(c));
   }, [bankLookupCategories.expenseCategories, expenseCategories]);
 
   const bankIncomeCategoryOptions = useMemo(
@@ -3394,7 +3389,7 @@ export default function App() {
                           existing row(s) in <strong>{account}</strong> can be updated with the new{' '}
                           <strong>Check Description</strong> (Check_Ledger match),{' '}
                           <strong>Notes</strong> (Amazon/Home Depot/Card Vendors),{' '}
-                          <strong>Category</strong> (Uncategorized for blank Expenses),{' '}
+                          <strong>Category</strong> (clear &ldquo;Uncategorized&rdquo; to blank),{' '}
                           <strong>Source</strong>, and{' '}
                           <strong>Reference #</strong> (WT TRN#, Direct Pay Tran ID, CARD ####, BRANCH, Mobile Ref #) rules.
                         </>

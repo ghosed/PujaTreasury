@@ -375,7 +375,7 @@ test('Example 1 (1:N): Bank 243A274AFA37A854 ($408.50) linked to Expenses 179409
     { sheetRowNumber: 21, reconSource: '', reconSourceId: '', isRecon: 'No' },
   ]);
 
-  // Removing all links clears Target_ID, sets Is_Recon = No, and reverts "Multiple" Expense to "Uncategorized"
+  // Removing all links clears Target_ID, sets Is_Recon = No, and clears "Multiple" Expense category to blank
   const clearAllPatches = computeDerivedLedgerSyncPatches(
     [],
     [syncedBank],
@@ -390,7 +390,7 @@ test('Example 1 (1:N): Bank 243A274AFA37A854 ($408.50) linked to Expenses 179409
       sheetRowNumber: 12,
       targetId: '',
       isRecon: 'No',
-      category: 'Uncategorized',
+      category: '',
     },
   ]);
 });

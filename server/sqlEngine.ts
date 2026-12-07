@@ -129,12 +129,17 @@ Available SQLite tables (strictly read-only):
    - source TEXT (e.g. 'Zelle', 'Check', 'Amazon', 'Home Depot', 'CARD9130', 'Deposit', 'Stripe', 'Other', etc.)
    - target_id TEXT (linked Exp_ID when reconciled; empty string '' when unlinked)
    - is_recon TEXT ('Yes' or 'No')
-   - category TEXT (Expense category copied from Expense_Ledger or manually selected; 'Uncategorized' when unset)
+   - category TEXT (Expense category copied from Expense_Ledger or manually selected; empty string '' when unset)
    - is_linked INTEGER (1 if linked to Expense Ledger, 0 if unlinked)
 
 3. cat_subcat (mapping from CatSubcat tab)
    - category TEXT
    - sub_category TEXT
+
+4. category_budgets (category budgets from Budget tab of Expense_Ledger Google Sheet)
+   - category TEXT
+   - budget_cents INTEGER (budget in integer cents)
+   - budget_usd REAL (exact dollar budget = budget_cents / 100.0)
 `.trim();
 
 function buildInMemoryDatabase(SQL: SqlJsStatic, snapshot: LedgerSnapshotPayload): Database {
@@ -178,6 +183,11 @@ function buildInMemoryDatabase(SQL: SqlJsStatic, snapshot: LedgerSnapshotPayload
     CREATE TABLE cat_subcat (
       category TEXT,
       sub_category TEXT
+    );
+    CREATE TABLE category_budgets (
+      category TEXT,
+      budget_cents INTEGER,
+      budget_usd REAL
     );
   `);
 
@@ -245,6 +255,14 @@ function buildInMemoryDatabase(SQL: SqlJsStatic, snapshot: LedgerSnapshotPayload
       catStmt.run([row.category, row.subCategory]);
     }
     catStmt.free();
+
+    const budgetStmt = db.prepare(
+      `INSERT INTO category_budgets (category, budget_cents, budget_usd) VALUES (?, ?, ?)`
+    );
+    for (const row of snapshot.categoryBudgets ?? []) {
+      budgetStmt.run([row.category, row.budgetCents, row.budgetUsd]);
+    }
+    budgetStmt.free();
 
     db.run('COMMIT');
   } catch (err) {

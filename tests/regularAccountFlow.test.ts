@@ -44,7 +44,7 @@ describe('Regular Account First-Time Upload, Sync & Reconciliation Rules', () =>
     assert.equal(extractNotes(pujaCardDesc, 'CARD9130'), 'TRADER JOES');
   });
 
-  it('backfills Source, Reference #, Notes, and Uncategorized Category for Regular debit card rows', () => {
+  it('backfills Source, Reference #, Notes, and clears legacy Uncategorized Category for Regular debit card rows', () => {
     const legacyRow: NormalizedTransaction = {
       rowKey: 'sheet-Regular-1-REG1',
       flagKey: 'REG1',
@@ -62,7 +62,7 @@ describe('Regular Account First-Time Upload, Sync & Reconciliation Rules', () =>
       reviewStatus: 'ok',
       syncStatus: 'already-in-sheet',
       isRecon: 'No',
-      category: '',
+      category: UNCATEGORIZED_CATEGORY_LABEL,
       notes: '',
       sheetRowNumber: 2,
     };
@@ -72,7 +72,7 @@ describe('Regular Account First-Time Upload, Sync & Reconciliation Rules', () =>
     assert.equal(patches[0].source, 'CARD9639');
     assert.equal(patches[0].referenceNumber, 'S466310066835954');
     assert.equal(patches[0].notes, 'COSTCO WHSE');
-    assert.equal(patches[0].category, UNCATEGORIZED_CATEGORY_LABEL);
+    assert.equal(patches[0].category, '');
   });
 
   it('inspectBankSheetRows handles empty, header-only, legacy, alternate-header, and stray-partial Regular tabs cleanly', () => {
@@ -162,7 +162,7 @@ describe('Regular Account First-Time Upload, Sync & Reconciliation Rules', () =>
     assert.equal(amazonBankTx.source, 'CARD9639');
     assert.equal(amazonBankTx.referenceNumber, 'P586269825040169');
     assert.equal(amazonBankTx.notes, 'Amazon');
-    assert.equal(amazonBankTx.category, UNCATEGORIZED_CATEGORY_LABEL);
+    assert.equal(amazonBankTx.category, '');
     assert.equal(incomeBankTx.source, 'Zelle');
     assert.equal(incomeBankTx.category, '');
 

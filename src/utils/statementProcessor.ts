@@ -8,13 +8,17 @@ import type {
 
 export const UNCATEGORIZED_CATEGORY_LABEL = 'Uncategorized';
 
+export function isUncategorizedCategory(rawCategory?: string): boolean {
+  return (rawCategory ?? '').trim().toLowerCase() === UNCATEGORIZED_CATEGORY_LABEL.toLowerCase();
+}
+
 export function normalizeBankExpenseCategory(
-  transactionType: TransactionType,
+  _transactionType: TransactionType,
   rawCategory?: string
 ): string {
   const trimmed = (rawCategory ?? '').trim();
-  if (transactionType === 'Expense' && !trimmed) {
-    return UNCATEGORIZED_CATEGORY_LABEL;
+  if (!trimmed || isUncategorizedCategory(trimmed)) {
+    return '';
   }
   return trimmed;
 }
@@ -467,7 +471,7 @@ export async function processStatements(
         description: rawDesc,
         referenceNumber,
         source,
-        category: transactionType === 'Expense' ? UNCATEGORIZED_CATEGORY_LABEL : '',
+        category: '',
         notes,
         sourceFile: stmt.fileName,
         occurrenceIndex,
@@ -782,9 +786,9 @@ export function findBankRuleBackfillUpdates(
       }
     }
 
-    // 4. Category: assign "Uncategorized" to any Bank Expense with a blank category
-    if (tx.transactionType === 'Expense' && !(tx.category ?? '').trim()) {
-      patch.category = UNCATEGORIZED_CATEGORY_LABEL;
+    // 4. Category: clear any legacy "Uncategorized" label in Bank_Ledger back to blank
+    if (isUncategorizedCategory(tx.category)) {
+      patch.category = '';
       changed = true;
     }
 

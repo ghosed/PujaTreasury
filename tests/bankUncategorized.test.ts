@@ -3,20 +3,28 @@ import test from 'node:test';
 import { NormalizedTransaction, UploadedStatement } from '../src/types/statement.ts';
 import {
   findBankRuleBackfillUpdates,
+  isUncategorizedCategory,
   normalizeBankExpenseCategory,
   processStatements,
   UNCATEGORIZED_CATEGORY_LABEL,
 } from '../src/utils/statementProcessor.ts';
 
-test('normalizeBankExpenseCategory assigns Uncategorized only to blank Expenses', () => {
-  assert.equal(normalizeBankExpenseCategory('Expense', ''), UNCATEGORIZED_CATEGORY_LABEL);
-  assert.equal(normalizeBankExpenseCategory('Expense', '   '), UNCATEGORIZED_CATEGORY_LABEL);
+test('normalizeBankExpenseCategory leaves blank categories empty and strips Uncategorized', () => {
+  assert.equal(normalizeBankExpenseCategory('Expense', ''), '');
+  assert.equal(normalizeBankExpenseCategory('Expense', '   '), '');
+  assert.equal(normalizeBankExpenseCategory('Expense', UNCATEGORIZED_CATEGORY_LABEL), '');
+  assert.equal(normalizeBankExpenseCategory('Expense', 'uncategorized'), '');
   assert.equal(normalizeBankExpenseCategory('Expense', 'Food'), 'Food');
   assert.equal(normalizeBankExpenseCategory('Income', ''), '');
+  assert.equal(normalizeBankExpenseCategory('Income', 'Uncategorized'), '');
   assert.equal(normalizeBankExpenseCategory('Income', 'Donations'), 'Donations');
+  assert.equal(isUncategorizedCategory('Uncategorized'), true);
+  assert.equal(isUncategorizedCategory('  uncategorized '), true);
+  assert.equal(isUncategorizedCategory(''), false);
+  assert.equal(isUncategorizedCategory('Food'), false);
 });
 
-test('processStatements assigns Uncategorized to new Expense rows and leaves Income blank', async () => {
+test('processStatements leaves new Bank Expense and Income categories blank', async () => {
   const stmt: UploadedStatement = {
     id: 'stmt-1',
     fileName: 'wells-fargo.csv',
@@ -42,12 +50,12 @@ test('processStatements assigns Uncategorized to new Expense rows and leaves Inc
   const res = await processStatements([stmt], {}, new Set(), new Set());
   assert.equal(res.transactions.length, 2);
   assert.equal(res.transactions[0].transactionType, 'Expense');
-  assert.equal(res.transactions[0].category, 'Uncategorized');
+  assert.equal(res.transactions[0].category, '');
   assert.equal(res.transactions[1].transactionType, 'Income');
   assert.equal(res.transactions[1].category, '');
 });
 
-test('findBankRuleBackfillUpdates populates Uncategorized for existing blank Bank Expenses only', () => {
+test('findBankRuleBackfillUpdates clears existing Uncategorized Bank rows to blank without touching blank or categorized rows', () => {
   const base: Omit<
     NormalizedTransaction,
     'uniqueId' | 'rowKey' | 'flagKey' | 'transactionType' | 'amount' | 'amountCents' | 'category' | 'sheetRowNumber'
@@ -72,7 +80,7 @@ test('findBankRuleBackfillUpdates populates Uncategorized for existing blank Ban
       transactionType: 'Expense',
       amount: -100,
       amountCents: -10000,
-      category: '',
+      category: 'Uncategorized',
       sheetRowNumber: 2,
     },
     {
@@ -91,14 +99,25 @@ test('findBankRuleBackfillUpdates populates Uncategorized for existing blank Ban
       rowKey: 'r3',
       flagKey: 'f3',
       uniqueId: 'U3',
+      transactionType: 'Expense',
+      amount: -75,
+      amountCents: -7500,
+      category: '',
+      sheetRowNumber: 4,
+    },
+    {
+      ...base,
+      rowKey: 'r4',
+      flagKey: 'f4',
+      uniqueId: 'U4',
       transactionType: 'Income',
       amount: 200,
       amountCents: 20000,
       category: '',
-      sheetRowNumber: 4,
+      sheetRowNumber: 5,
     },
   ];
 
   const updates = findBankRuleBackfillUpdates(rows);
-  assert.deepEqual(updates, [{ sheetRowNumber: 2, category: 'Uncategorized' }]);
+  assert.deepEqual(updates, [{ sheetRowNumber: 2, category: '' }]);
 });

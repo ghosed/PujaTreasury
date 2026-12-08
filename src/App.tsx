@@ -2164,7 +2164,7 @@ export default function App() {
           href="/"
           className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
         >
-          LedgerSync
+          HDBS Puja Financials
         </a>
 
         {isAuthenticated && (

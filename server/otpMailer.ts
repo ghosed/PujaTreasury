@@ -50,11 +50,11 @@ export async function sendOtpEmail(
   }
 
   const greetingName = recipientName?.trim() ? ` ${escapeHtml(recipientName.trim())}` : '';
-  const subject = 'Your LedgerSync AI Chatbot Verification Code';
+  const subject = 'Your HDBS Puja Financials AI Chatbot Verification Code';
   const textBody = [
     `Hello${recipientName?.trim() ? ` ${recipientName.trim()}` : ''},`,
     '',
-    `Your one-time verification code for LedgerSync AI Chatbot is: ${code}`,
+    `Your one-time verification code for HDBS Puja Financials AI Chatbot is: ${code}`,
     '',
     'This code expires in 10 minutes and can only be used once.',
     'If you did not request this code, you can safely ignore this email.',
@@ -62,7 +62,7 @@ export async function sendOtpEmail(
 
   const htmlBody = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; color: #0f172a;">
-      <h2 style="font-size: 16px; margin: 0 0 12px;">LedgerSync AI Chatbot Verification</h2>
+      <h2 style="font-size: 16px; margin: 0 0 12px;">HDBS Puja Financials AI Chatbot Verification</h2>
       <p style="font-size: 14px; line-height: 1.5; margin: 0 0 16px;">
         Hello${greetingName}, use the one-time verification code below to open the AI Chatbot:
       </p>

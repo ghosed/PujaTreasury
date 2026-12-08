@@ -115,7 +115,7 @@ const setVisualOutputTool: FunctionDeclaration = {
 function buildSystemInstruction(req: ChatApiRequest): string {
   const { filters, expenses, bankTransactions, categories, pujas } = req.snapshot;
 
-  return `You are LedgerSync's financial analytics assistant for the Puja & Regular Expense and Bank Statement ledgers.
+  return `You are HDBS Puja Financials's financial analytics assistant for the Puja & Regular Expense and Bank Statement ledgers.
 You operate in STRICTLY READ-ONLY mode. You NEVER invent, estimate, or mentally add dollar figures.
 
 ${SQL_SCHEMA_DESCRIPTION}

@@ -410,7 +410,7 @@ export const CategoryBreakdownChart: React.FC<{
                   }
                 />
                 <Tooltip content={<ComparativeCategoryTooltip />} cursor={{ fill: '#f8fafc' }} />
-                <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '6px' }} />
+                <Legend verticalAlign="top" wrapperStyle={{ fontSize: '11px', paddingBottom: '12px' }} />
                 <Bar
                   dataKey="budgetUsd"
                   name="Budget"

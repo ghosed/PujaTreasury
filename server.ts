@@ -263,11 +263,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`LedgerSync server listening on http://0.0.0.0:${PORT}`);
+    console.log(`HDBS Puja Financials server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start LedgerSync server:', err);
+  console.error('Failed to start HDBS Puja Financials server:', err);
   process.exit(1);
 });

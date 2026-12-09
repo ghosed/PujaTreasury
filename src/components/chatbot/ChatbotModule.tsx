@@ -246,6 +246,11 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
     [snapshot, filters]
   );
 
+  const totalBudgetUsd = useMemo(() => {
+    const cents = analytics.categoryBreakdown.reduce((sum, item) => sum + item.budgetCents, 0);
+    return Math.round(cents) / 100;
+  }, [analytics.categoryBreakdown]);
+
   const availablePujaTags = useMemo(() => {
     const seen = new Set<string>();
     const list: string[] = [];
@@ -670,32 +675,36 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
             mobilePane === 'dashboard' ? 'block' : 'hidden lg:block'
           }`}
         >
-          {/* Combined Summary KPI Cards: Expense Ledger & Bank Ledger */}
-          <div className="space-y-3.5">
+          {/* Combined Summary KPI Cards: Expense Ledger & Bank Ledger side-by-side */}
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
             {/* Combined Expense Ledger Summary */}
-            <div className="rounded-lg border border-slate-200 bg-white px-5 py-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div className="flex flex-wrap items-baseline gap-3">
-                  <span className="text-lg font-bold text-slate-900">Expense Ledger Total</span>
-                  <span className="font-mono text-xs text-slate-500 tabular-nums">
-                    {analytics.kpis.expenseCount} items
-                  </span>
+            <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white px-4 py-4">
+              <div>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="flex flex-wrap items-baseline gap-2.5">
+                    <span className="text-lg font-bold text-slate-900">Expense Ledger Total</span>
+                    <span className="font-mono text-xs text-slate-500 tabular-nums">
+                      {analytics.kpis.expenseCount} items
+                    </span>
+                  </div>
+                  <div className="font-mono text-xl font-semibold text-red-600 tabular-nums">
+                    {formatUsd(analytics.kpis.expenseTotalUsd)}
+                  </div>
                 </div>
-                <div className="font-mono text-xl font-semibold text-red-600 tabular-nums">
-                  {formatUsd(analytics.kpis.expenseTotalUsd)}
-                </div>
-              </div>
 
-              <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs tabular-nums">
-                <span className="text-red-600">Paid {formatUsd(analytics.kpis.paidUsd)}</span>
-                <span className="text-slate-300" aria-hidden="true">·</span>
-                <span className="text-amber-700">Accepted {formatUsd(analytics.kpis.acceptedUsd)}</span>
-                <span className="text-slate-300" aria-hidden="true">·</span>
-                <span className="text-sky-700">Pending {formatUsd(analytics.kpis.pendingUsd)}</span>
+                <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs tabular-nums">
+                  <span className="text-blue-600">Budget {formatUsd(totalBudgetUsd)}</span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="text-red-600">Paid {formatUsd(analytics.kpis.paidUsd)}</span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="text-amber-700">Accepted {formatUsd(analytics.kpis.acceptedUsd)}</span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="text-sky-700">Pending {formatUsd(analytics.kpis.pendingUsd)}</span>
+                </div>
               </div>
 
               <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2 border-t border-slate-100 pt-2.5">
-                <div className="flex flex-wrap items-baseline gap-3">
+                <div className="flex flex-wrap items-baseline gap-2.5">
                   <span className="text-sm font-semibold text-slate-900">
                     Unreconciled Expense Ledger
                   </span>
@@ -710,38 +719,40 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
             </div>
 
             {/* Combined Bank Ledger Summary */}
-            <div className="rounded-lg border border-slate-200 bg-white px-5 py-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div className="flex flex-wrap items-baseline gap-3">
-                  <span className="text-lg font-bold text-slate-900">
-                    All Bank Account Total (Expenses)
-                  </span>
-                  <span className="font-mono text-xs text-slate-500 tabular-nums">
-                    {analytics.kpis.bankExpenseCount} debits
-                  </span>
+            <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white px-4 py-4">
+              <div>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="flex flex-wrap items-baseline gap-2.5">
+                    <span className="text-lg font-bold text-slate-900">
+                      All Bank Account Total (Expenses)
+                    </span>
+                    <span className="font-mono text-xs text-slate-500 tabular-nums">
+                      {analytics.kpis.bankExpenseCount} debits
+                    </span>
+                  </div>
+                  <div className="font-mono text-xl font-semibold text-red-600 tabular-nums">
+                    {formatUsd(analytics.kpis.bankExpenseTotalUsd)}
+                  </div>
                 </div>
-                <div className="font-mono text-xl font-semibold text-red-600 tabular-nums">
-                  {formatUsd(analytics.kpis.bankExpenseTotalUsd)}
-                </div>
-              </div>
 
-              <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs tabular-nums">
-                <span>
-                  <span className="text-black">Puja</span>{' '}
-                  <span className="text-red-600">{formatUsd(analytics.kpis.bankPujaExpenseUsd)}</span>{' '}
-                  <span className="text-slate-400">({analytics.kpis.bankPujaExpenseCount})</span>
-                </span>
-                <span className="text-slate-300" aria-hidden="true">·</span>
-                <span>
-                  <span className="text-black">Regular</span>{' '}
-                  <span className="text-red-600">{formatUsd(analytics.kpis.bankRegularExpenseUsd)}</span>{' '}
-                  <span className="text-slate-400">({analytics.kpis.bankRegularExpenseCount})</span>
-                </span>
+                <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs tabular-nums">
+                  <span>
+                    <span className="text-black">Puja</span>{' '}
+                    <span className="text-red-600">{formatUsd(analytics.kpis.bankPujaExpenseUsd)}</span>{' '}
+                    <span className="text-slate-400">({analytics.kpis.bankPujaExpenseCount})</span>
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span>
+                    <span className="text-black">Regular</span>{' '}
+                    <span className="text-red-600">{formatUsd(analytics.kpis.bankRegularExpenseUsd)}</span>{' '}
+                    <span className="text-slate-400">({analytics.kpis.bankRegularExpenseCount})</span>
+                  </span>
+                </div>
               </div>
 
               <div className="mt-3 border-t border-slate-100 pt-2.5">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div className="flex flex-wrap items-baseline gap-3">
+                  <div className="flex flex-wrap items-baseline gap-2.5">
                     <span className="text-sm font-semibold text-slate-900">
                       Unreconciled Bank Ledger
                     </span>

@@ -670,96 +670,101 @@ export const ChatbotModule: React.FC<ChatbotModuleProps> = ({
             mobilePane === 'dashboard' ? 'block' : 'hidden lg:block'
           }`}
         >
-          {/* Summary KPI Cards: Expense Ledger pair on top, Bank Ledger Puja/Regular split below */}
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            {/* Expense Ledger Total */}
-            <div className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="text-xs font-medium text-slate-500">Expense Ledger Total</div>
-              <div className="mt-1.5 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-                {formatUsd(analytics.kpis.expenseTotalUsd)}
+          {/* Combined Summary KPI Cards: Expense Ledger & Bank Ledger */}
+          <div className="space-y-3.5">
+            {/* Combined Expense Ledger Summary */}
+            <div className="rounded-lg border border-slate-200 bg-white px-5 py-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex flex-wrap items-baseline gap-3">
+                  <span className="text-lg font-bold text-slate-900">Expense Ledger Total</span>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    {analytics.kpis.expenseCount} items
+                  </span>
+                </div>
+                <div className="font-mono text-xl font-semibold text-red-600 tabular-nums">
+                  {formatUsd(analytics.kpis.expenseTotalUsd)}
+                </div>
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
-                <span>{analytics.kpis.expenseCount} items</span>
-                <span aria-hidden="true">·</span>
-                <span className="text-teal-700">Paid {formatUsd(analytics.kpis.paidUsd)}</span>
-                <span aria-hidden="true">·</span>
+
+              <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs tabular-nums">
+                <span className="text-red-600">Paid {formatUsd(analytics.kpis.paidUsd)}</span>
+                <span className="text-slate-300" aria-hidden="true">·</span>
                 <span className="text-amber-700">Accepted {formatUsd(analytics.kpis.acceptedUsd)}</span>
+                <span className="text-slate-300" aria-hidden="true">·</span>
+                <span className="text-sky-700">Pending {formatUsd(analytics.kpis.pendingUsd)}</span>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2 border-t border-slate-100 pt-2.5">
+                <div className="flex flex-wrap items-baseline gap-3">
+                  <span className="text-sm font-semibold text-slate-900">
+                    Unreconciled Expense Ledger
+                  </span>
+                  <span className="font-mono text-xs text-slate-600 tabular-nums">
+                    {analytics.kpis.expenseUnlinkedCount} items
+                  </span>
+                </div>
+                <div className="font-mono text-base font-semibold text-red-600 tabular-nums">
+                  {formatUsd(analytics.kpis.expenseUnlinkedUsd)}
+                </div>
               </div>
             </div>
 
-            {/* Expense Ledger Unlinked */}
-            <div className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="text-xs font-medium text-slate-500">Expense Ledger Unlinked</div>
-              <div className="mt-1.5 font-mono text-xl font-semibold text-amber-700 tabular-nums">
-                {formatUsd(analytics.kpis.expenseUnlinkedUsd)}
+            {/* Combined Bank Ledger Summary */}
+            <div className="rounded-lg border border-slate-200 bg-white px-5 py-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex flex-wrap items-baseline gap-3">
+                  <span className="text-lg font-bold text-slate-900">
+                    All Bank Account Total (Expenses)
+                  </span>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    {analytics.kpis.bankExpenseCount} debits
+                  </span>
+                </div>
+                <div className="font-mono text-xl font-semibold text-red-600 tabular-nums">
+                  {formatUsd(analytics.kpis.bankExpenseTotalUsd)}
+                </div>
               </div>
-              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
-                <span>{analytics.kpis.expenseUnlinkedCount} missing Recon ID</span>
-              </div>
-            </div>
 
-            {/* Bank Ledger Expenses (Puja & Regular Split) */}
-            <div className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="flex items-baseline justify-between gap-2">
-                <div className="text-xs font-medium text-slate-500">Bank Ledger Expenses</div>
-                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                  {analytics.kpis.bankExpenseCount} debits
+              <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs tabular-nums">
+                <span>
+                  <span className="text-black">Puja</span>{' '}
+                  <span className="text-red-600">{formatUsd(analytics.kpis.bankPujaExpenseUsd)}</span>{' '}
+                  <span className="text-slate-400">({analytics.kpis.bankPujaExpenseCount})</span>
+                </span>
+                <span className="text-slate-300" aria-hidden="true">·</span>
+                <span>
+                  <span className="text-black">Regular</span>{' '}
+                  <span className="text-red-600">{formatUsd(analytics.kpis.bankRegularExpenseUsd)}</span>{' '}
+                  <span className="text-slate-400">({analytics.kpis.bankRegularExpenseCount})</span>
                 </span>
               </div>
-              <div className="mt-1.5 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-                {formatUsd(analytics.kpis.bankExpenseTotalUsd)}
-              </div>
-              <div className="mt-2 grid grid-cols-2 gap-2 border-t border-slate-100 pt-2 text-[11px] font-mono tabular-nums">
-                <div>
-                  <span className="font-sans text-slate-500">Puja</span>
-                  <div className="font-medium text-slate-800">
-                    {formatUsd(analytics.kpis.bankPujaExpenseUsd)}{' '}
-                    <span className="font-normal text-slate-400">
-                      ({analytics.kpis.bankPujaExpenseCount})
-                    </span>
-                  </div>
-                </div>
-                <div className="border-l border-slate-100 pl-2">
-                  <span className="font-sans text-slate-500">Regular</span>
-                  <div className="font-medium text-slate-800">
-                    {formatUsd(analytics.kpis.bankRegularExpenseUsd)}{' '}
-                    <span className="font-normal text-slate-400">
-                      ({analytics.kpis.bankRegularExpenseCount})
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
 
-            {/* Bank Expenses Unlinked (Puja & Regular Split) */}
-            <div className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="flex items-baseline justify-between gap-2">
-                <div className="text-xs font-medium text-slate-500">Bank Expenses Unlinked</div>
-                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                  {analytics.kpis.bankUnlinkedCount} missing Target ID
-                </span>
-              </div>
-              <div className="mt-1.5 font-mono text-xl font-semibold text-amber-700 tabular-nums">
-                {formatUsd(analytics.kpis.bankUnlinkedUsd)}
-              </div>
-              <div className="mt-2 grid grid-cols-2 gap-2 border-t border-slate-100 pt-2 text-[11px] font-mono tabular-nums">
-                <div>
-                  <span className="font-sans text-slate-500">Puja</span>
-                  <div className="font-medium text-amber-700">
-                    {formatUsd(analytics.kpis.bankPujaUnlinkedUsd)}{' '}
-                    <span className="font-normal text-slate-400">
-                      ({analytics.kpis.bankPujaUnlinkedCount})
+              <div className="mt-3 border-t border-slate-100 pt-2.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="flex flex-wrap items-baseline gap-3">
+                    <span className="text-sm font-semibold text-slate-900">
+                      Unreconciled Bank Ledger
                     </span>
+                    <span className="font-mono text-xs text-slate-600 tabular-nums">
+                      {analytics.kpis.bankUnlinkedCount} items
+                    </span>
+                  </div>
+                  <div className="font-mono text-base font-semibold text-red-600 tabular-nums">
+                    {formatUsd(analytics.kpis.bankUnlinkedUsd)}
                   </div>
                 </div>
-                <div className="border-l border-slate-100 pl-2">
-                  <span className="font-sans text-slate-500">Regular</span>
-                  <div className="font-medium text-amber-700">
-                    {formatUsd(analytics.kpis.bankRegularUnlinkedUsd)}{' '}
-                    <span className="font-normal text-slate-400">
-                      ({analytics.kpis.bankRegularUnlinkedCount})
-                    </span>
-                  </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] tabular-nums text-slate-500">
+                  <span>
+                    <span className="text-black">Puja</span>{' '}
+                    <span className="text-red-600">{formatUsd(analytics.kpis.bankPujaUnlinkedUsd)}</span>{' '}
+                    <span className="text-slate-400">({analytics.kpis.bankPujaUnlinkedCount})</span>
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span>
+                    <span className="text-black">Regular</span>{' '}
+                    <span className="text-red-600">{formatUsd(analytics.kpis.bankRegularUnlinkedUsd)}</span>{' '}
+                    <span className="text-slate-400">({analytics.kpis.bankRegularUnlinkedCount})</span>
+                  </span>
                 </div>
               </div>
             </div>

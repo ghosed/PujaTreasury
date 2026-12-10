@@ -96,13 +96,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       <div className="w-full max-w-lg space-y-6">
         <div className="text-center">
           <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900">
-            Sign in to HDBS Puja Financials
+            Sign in
           </h1>
         </div>
 
         <div className="flex flex-col gap-5">
           {/* Viewer Access — Email OTP (AI Chatbot Only) */}
-          <section className="rounded-lg border border-slate-200 bg-white p-6">
+          <section className="rounded-lg border-2 border-slate-700 bg-white p-6">
             <div className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-teal-50 text-teal-700">
                 <MessageSquare className="h-4.5 w-4.5" aria-hidden="true" />
@@ -252,32 +252,29 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </section>
 
           {/* Admin Access — Google Sign-In */}
-          <section className="rounded-lg border border-slate-200 bg-white p-6">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 text-slate-800">
-                <ShieldCheck className="h-4.5 w-4.5" aria-hidden="true" />
+          <section className="rounded-lg border border-slate-200/80 bg-white/75 px-6 py-4">
+            <div className="flex items-center gap-2">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-100/80 text-slate-400">
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
               </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-baseline gap-x-2">
-                  <h2 className="font-display text-base font-semibold text-slate-900">
-                    Administrator
-                  </h2>
-                  <span className="text-xs font-normal text-slate-600">
-                    (For Admins with full Workspace access)
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500">Google Sign-In</p>
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+                <h2 className="text-xs font-normal text-slate-400">
+                  Administrator
+                </h2>
+                <span className="text-xs font-normal text-slate-400">
+                  (For Admins with full Workspace access)
+                </span>
               </div>
             </div>
 
             {googleAuthError && (
-              <div className="mt-4 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
+              <div className="mt-3 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>{googleAuthError}</span>
               </div>
             )}
 
-            <div className="mt-5">
+            <div className="mt-3.5">
               <GoogleSignInButton
                 onClick={onGoogleSignIn}
                 isLoading={isLoggingInGoogle}

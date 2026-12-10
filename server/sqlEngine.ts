@@ -199,9 +199,35 @@ function buildInMemoryDatabase(SQL: SqlJsStatic, snapshot: LedgerSnapshotPayload
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
+  const isSeedMoney = (val: string | undefined): boolean =>
+    (val ?? '').trim().replace(/\s+/g, ' ').toLowerCase() === 'seed money';
+  const parseIds = (raw: string | undefined): string[] =>
+    (raw ?? '')
+      .split(/[\s,;]+/)
+      .map((id) => id.trim().toLowerCase())
+      .filter(Boolean);
+
+  const seedMoneyExpIds = new Set<string>();
+  const seedMoneyReconBankIds = new Set<string>();
+  const nonSeedMoneyReconBankIds = new Set<string>();
+  for (const row of snapshot.expenses) {
+    if (isSeedMoney(row.subCategory)) {
+      const id = row.expId.trim().toLowerCase();
+      if (id) seedMoneyExpIds.add(id);
+      for (const bankId of parseIds(row.reconSourceId)) {
+        seedMoneyReconBankIds.add(bankId);
+      }
+    } else {
+      for (const bankId of parseIds(row.reconSourceId)) {
+        nonSeedMoneyReconBankIds.add(bankId);
+      }
+    }
+  }
+
   db.run('BEGIN TRANSACTION');
   try {
     for (const row of snapshot.expenses) {
+      if (isSeedMoney(row.subCategory)) continue;
       expStmt.run([
         row.expId,
         row.puja,
@@ -231,6 +257,15 @@ function buildInMemoryDatabase(SQL: SqlJsStatic, snapshot: LedgerSnapshotPayload
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const row of snapshot.bankTransactions) {
+      if (isSeedMoney(row.category)) continue;
+      const linkedExpIds = parseIds(row.targetId);
+      const isSeedBank =
+        linkedExpIds.length > 0
+          ? linkedExpIds.every((id) => seedMoneyExpIds.has(id))
+          : seedMoneyReconBankIds.has(row.uniqueId.trim().toLowerCase()) &&
+            !nonSeedMoneyReconBankIds.has(row.uniqueId.trim().toLowerCase());
+      if (isSeedBank) continue;
+
       bankStmt.run([
         row.uniqueId,
         row.accountTab,
@@ -252,6 +287,7 @@ function buildInMemoryDatabase(SQL: SqlJsStatic, snapshot: LedgerSnapshotPayload
 
     const catStmt = db.prepare(`INSERT INTO cat_subcat (category, sub_category) VALUES (?, ?)`);
     for (const row of snapshot.catSubcats) {
+      if (isSeedMoney(row.subCategory)) continue;
       catStmt.run([row.category, row.subCategory]);
     }
     catStmt.free();

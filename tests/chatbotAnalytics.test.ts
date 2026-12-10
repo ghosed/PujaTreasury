@@ -271,3 +271,65 @@ test('computeDashboardAnalytics calculates Accepted expense count and totals acc
   assert.equal(analytics.kpis.pendingCount, 1);
   assert.equal(analytics.kpis.pendingCents, 2500);
 });
+
+test('buildLedgerSnapshot and computeDashboardAnalytics exclude Seed Money sub-category and its exclusively reconciled Bank rows', () => {
+  const lookupsWithSeed: ExpenseLookups = {
+    ...LOOKUPS,
+    catSubcatMap: {
+      ...LOOKUPS.catSubcatMap,
+      Resources: ['Audio', 'Seed Money'],
+    },
+  };
+
+  const expenses: ExpenseRecord[] = [
+    makeExpense({ expId: 'E1', amount: 200, category: 'Resources', subCategory: 'Audio', status: 'Paid', reconSourceId: 'BP1', isRecon: 'Yes' }),
+    makeExpense({ expId: 'E_SEED_1', amount: 1500, category: 'Resources', subCategory: 'Seed Money', status: 'Paid', reconSourceId: 'BP_SEED_1', isRecon: 'Yes' }),
+    makeExpense({ expId: 'E_SEED_2', amount: 500, category: 'Food', subCategory: '  seed   money ', status: 'Pending', reconSourceId: 'BP_SEED_2', isRecon: 'Yes' }),
+    makeExpense({ expId: 'E_SEED_UNLINKED', amount: 300, category: 'Food', subCategory: 'SEED MONEY', status: 'Accepted' }),
+  ];
+
+  const bankPuja: NormalizedTransaction[] = [
+    makeBankTx({ uniqueId: 'BP1', amount: -200, category: 'Resources', targetId: 'E1', isRecon: 'Yes' }),
+    makeBankTx({ uniqueId: 'BP_SEED_1', amount: -1500, category: 'Resources', targetId: 'E_SEED_1', isRecon: 'Yes' }),
+    // Matched via Expense reconSourceId even without Bank targetId backfilled
+    makeBankTx({ uniqueId: 'BP_SEED_2', amount: -500, category: 'Food', targetId: '', isRecon: 'No' }),
+    // Bank row shared with a real expense (M:N) must NOT be excluded
+    makeBankTx({ uniqueId: 'BP_MIXED', amount: -250, category: 'Resources', targetId: 'E1, E_SEED_1', isRecon: 'Yes' }),
+  ];
+
+  const snapshot = buildLedgerSnapshot(expenses, lookupsWithSeed, bankPuja, [], DEFAULT_FILTERS);
+  const analytics = computeDashboardAnalytics(snapshot, DEFAULT_FILTERS);
+
+  // Only the non-Seed-Money expense remains
+  assert.deepEqual(
+    snapshot.expenses.map((e) => e.expId),
+    ['E1']
+  );
+  assert.equal(analytics.kpis.expenseCount, 1);
+  assert.equal(analytics.kpis.expenseTotalCents, 20000);
+  assert.equal(analytics.kpis.paidCents, 20000);
+  assert.equal(analytics.kpis.pendingCents, 0);
+  assert.equal(analytics.kpis.acceptedCents, 0);
+  assert.equal(analytics.kpis.expenseUnlinkedCount, 0);
+
+  // Exclusively Seed Money bank transactions are excluded; real and mixed bank rows remain
+  assert.deepEqual(
+    snapshot.bankTransactions.map((b) => b.uniqueId),
+    ['BP1', 'BP_MIXED']
+  );
+  assert.equal(analytics.kpis.bankExpenseCount, 2);
+  assert.equal(analytics.kpis.bankExpenseTotalCents, 20000 + 25000);
+  assert.equal(analytics.kpis.bankUnlinkedCount, 0);
+
+  // Category breakdown only reflects non-Seed-Money totals
+  assert.equal(analytics.categoryBreakdown.length, 1);
+  assert.equal(analytics.categoryBreakdown[0].category, 'Resources');
+  assert.equal(analytics.categoryBreakdown[0].totalCents, 20000);
+  assert.equal(analytics.categoryBreakdown[0].bankTotalCents, 45000);
+
+  // Seed Money is also omitted from catSubcats
+  assert.equal(
+    snapshot.catSubcats.some((cs) => cs.subCategory.toLowerCase() === 'seed money'),
+    false
+  );
+});

@@ -51,6 +51,18 @@ function normalizePaymentStatus(statusRaw: string): 'Paid' | 'Pending' | 'Other'
   return 'Other';
 }
 
+export function isSeedMoneySubCategory(subCategory: string): boolean {
+  return subCategory.trim().replace(/\s+/g, ' ').toLowerCase() === 'seed money';
+}
+
+function parseNormalizedLinkedIds(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[\s,;]+/)
+    .map((id) => id.trim().toLowerCase())
+    .filter(Boolean);
+}
+
 export function buildLedgerSnapshot(
   expenses: ExpenseRecord[],
   lookups: ExpenseLookups,
@@ -59,7 +71,48 @@ export function buildLedgerSnapshot(
   filters: ChatbotFilters,
   categoryBudgets: CategoryBudgetRecord[] = []
 ): LedgerSnapshotPayload {
-  const expenseRows: SnapshotExpenseRow[] = expenses.map((rec) => {
+  const seedMoneyExpIds = new Set<string>();
+  const seedMoneyReconBankIds = new Set<string>();
+  const nonSeedMoneyReconBankIds = new Set<string>();
+
+  const includedExpenses: ExpenseRecord[] = [];
+  for (const rec of expenses) {
+    if (isSeedMoneySubCategory(rec.subCategory)) {
+      const normalizedExpId = rec.expId.trim().toLowerCase();
+      if (normalizedExpId) {
+        seedMoneyExpIds.add(normalizedExpId);
+      }
+      for (const bankId of parseNormalizedLinkedIds(rec.reconSourceId)) {
+        seedMoneyReconBankIds.add(bankId);
+      }
+      continue;
+    }
+
+    includedExpenses.push(rec);
+    for (const bankId of parseNormalizedLinkedIds(rec.reconSourceId)) {
+      nonSeedMoneyReconBankIds.add(bankId);
+    }
+  }
+
+  const isSeedMoneyBankTransaction = (tx: NormalizedTransaction): boolean => {
+    if (isSeedMoneySubCategory(tx.category ?? '')) {
+      return true;
+    }
+
+    const linkedExpIds = parseNormalizedLinkedIds(tx.targetId);
+    if (linkedExpIds.length > 0) {
+      return linkedExpIds.every((id) => seedMoneyExpIds.has(id));
+    }
+
+    const normalizedBankId = tx.uniqueId.trim().toLowerCase();
+    return (
+      Boolean(normalizedBankId) &&
+      seedMoneyReconBankIds.has(normalizedBankId) &&
+      !nonSeedMoneyReconBankIds.has(normalizedBankId)
+    );
+  };
+
+  const expenseRows: SnapshotExpenseRow[] = includedExpenses.map((rec) => {
     const amountCents = Math.round(rec.amount * 100);
     const pujaLabel = rec.puja.trim() || 'Unspecified';
     return {
@@ -108,16 +161,17 @@ export function buildLedgerSnapshot(
 
   const bankRows: SnapshotBankRow[] = [
     ...bankPujaTransactions
-      .filter((tx) => tx.reviewStatus !== 'discarded')
+      .filter((tx) => tx.reviewStatus !== 'discarded' && !isSeedMoneyBankTransaction(tx))
       .map((tx) => toBankRow(tx, 'Puja')),
     ...bankRegularTransactions
-      .filter((tx) => tx.reviewStatus !== 'discarded')
+      .filter((tx) => tx.reviewStatus !== 'discarded' && !isSeedMoneyBankTransaction(tx))
       .map((tx) => toBankRow(tx, 'Regular')),
   ];
 
   const catSubcats: SnapshotCatSubcatRow[] = [];
   for (const [category, subs] of Object.entries(lookups.catSubcatMap)) {
     for (const subCategory of subs) {
+      if (isSeedMoneySubCategory(subCategory)) continue;
       catSubcats.push({ category, subCategory });
     }
   }

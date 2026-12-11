@@ -127,16 +127,43 @@ Available SQLite tables (strictly read-only):
    - description TEXT
    - reference_number TEXT
    - source TEXT (e.g. 'Zelle', 'Check', 'Amazon', 'Home Depot', 'CARD9130', 'Deposit', 'Stripe', 'Other', etc.)
-   - target_id TEXT (linked Exp_ID when reconciled; empty string '' when unlinked)
+   - target_id TEXT (linked Exp_ID for Expense rows or linked Inc_ID for Income rows when reconciled; empty string '' when unlinked)
    - is_recon TEXT ('Yes' or 'No')
-   - category TEXT (Expense category copied from Expense_Ledger or manually selected; empty string '' when unset)
-   - is_linked INTEGER (1 if linked to Expense Ledger, 0 if unlinked)
+   - category TEXT (Expense or Income category copied from Expense_Ledger/Income_Ledger or manually selected; empty string '' when unset)
+   - is_linked INTEGER (1 if linked to Expense Ledger or Income Ledger, 0 if unlinked)
 
-3. cat_subcat (mapping from CatSubcat tab)
+3. cat_subcat (mapping from Expense CatSubcat tab)
    - category TEXT
    - sub_category TEXT
 
 4. category_budgets (category budgets from Budget tab of Expense_Ledger Google Sheet)
+   - category TEXT
+   - budget_cents INTEGER (budget in integer cents)
+   - budget_usd REAL (exact dollar budget = budget_cents / 100.0)
+
+5. income_ledger (rows from Income_Ledger Google Sheet)
+   - inc_id TEXT (unique ID, e.g. INC-...)
+   - puja TEXT (exact Puja tag from sheet, e.g. 'Puja', 'Regular', 'Durga Puja', etc.)
+   - ledger_group TEXT ('Puja' or 'Regular')
+   - date TEXT ('YYYY-MM-DD')
+   - amount_cents INTEGER (exact amount in integer cents; ALWAYS aggregate with SUM(amount_cents) and divide by 100.0 for USD)
+   - amount_usd REAL (exact dollar value = amount_cents / 100.0)
+   - category TEXT
+   - sub_category TEXT
+   - status TEXT (exact status from sheet, e.g. 'Received', 'Pending', 'Deposited')
+   - payment_mode TEXT
+   - description TEXT
+   - recon_source TEXT
+   - recon_source_id TEXT (Bank Unique Transaction ID when linked; empty string '' when unlinked)
+   - is_recon TEXT ('Yes' or 'No')
+   - is_linked INTEGER (1 if linked to Bank Ledger, 0 if unlinked)
+   - notes TEXT
+
+6. income_cat_subcat (mapping from Income_Ledger CatSubcat tab)
+   - category TEXT
+   - sub_category TEXT
+
+7. income_category_budgets (category income budgets from Budget tab of Income_Ledger Google Sheet)
    - category TEXT
    - budget_cents INTEGER (budget in integer cents)
    - budget_usd REAL (exact dollar budget = budget_cents / 100.0)
@@ -185,6 +212,33 @@ function buildInMemoryDatabase(SQL: SqlJsStatic, snapshot: LedgerSnapshotPayload
       sub_category TEXT
     );
     CREATE TABLE category_budgets (
+      category TEXT,
+      budget_cents INTEGER,
+      budget_usd REAL
+    );
+    CREATE TABLE income_ledger (
+      inc_id TEXT,
+      puja TEXT,
+      ledger_group TEXT,
+      date TEXT,
+      amount_cents INTEGER,
+      amount_usd REAL,
+      category TEXT,
+      sub_category TEXT,
+      status TEXT,
+      payment_mode TEXT,
+      description TEXT,
+      recon_source TEXT,
+      recon_source_id TEXT,
+      is_recon TEXT,
+      is_linked INTEGER,
+      notes TEXT
+    );
+    CREATE TABLE income_cat_subcat (
+      category TEXT,
+      sub_category TEXT
+    );
+    CREATE TABLE income_category_budgets (
       category TEXT,
       budget_cents INTEGER,
       budget_usd REAL
@@ -299,6 +353,51 @@ function buildInMemoryDatabase(SQL: SqlJsStatic, snapshot: LedgerSnapshotPayload
       budgetStmt.run([row.category, row.budgetCents, row.budgetUsd]);
     }
     budgetStmt.free();
+
+    const incStmt = db.prepare(`
+      INSERT INTO income_ledger (
+        inc_id, puja, ledger_group, date, amount_cents, amount_usd,
+        category, sub_category, status, payment_mode, description,
+        recon_source, recon_source_id, is_recon, is_linked, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const row of snapshot.incomes ?? []) {
+      incStmt.run([
+        row.incId,
+        row.puja,
+        row.ledgerGroup,
+        row.date,
+        row.amountCents,
+        row.amountUsd,
+        row.category,
+        row.subCategory,
+        row.status,
+        row.paymentMode,
+        row.description,
+        row.reconSource,
+        row.reconSourceId,
+        row.isRecon ?? 'No',
+        row.isLinked ? 1 : 0,
+        row.notes ?? '',
+      ]);
+    }
+    incStmt.free();
+
+    const incCatStmt = db.prepare(
+      `INSERT INTO income_cat_subcat (category, sub_category) VALUES (?, ?)`
+    );
+    for (const row of snapshot.incomeCatSubcats ?? []) {
+      incCatStmt.run([row.category, row.subCategory]);
+    }
+    incCatStmt.free();
+
+    const incBudgetStmt = db.prepare(
+      `INSERT INTO income_category_budgets (category, budget_cents, budget_usd) VALUES (?, ?, ?)`
+    );
+    for (const row of snapshot.incomeCategoryBudgets ?? []) {
+      incBudgetStmt.run([row.category, row.budgetCents, row.budgetUsd]);
+    }
+    incBudgetStmt.free();
 
     db.run('COMMIT');
   } catch (err) {

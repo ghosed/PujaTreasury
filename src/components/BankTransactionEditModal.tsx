@@ -10,11 +10,13 @@ import {
   X,
 } from 'lucide-react';
 import { ExpenseRecord } from '../types/expense';
+import { IncomeRecord } from '../types/income';
 import { AllocationSummary, ReconLink } from '../types/reconciliation';
 import { NormalizedTransaction } from '../types/statement';
 import {
   expenseRecordKey,
   fromCents,
+  incomeRecordKey,
   MULTIPLE_CATEGORY_LABEL,
   parseExactAmountQueryCents,
   RECON_PENNY_TOLERANCE_CENTS,
@@ -42,6 +44,8 @@ interface BankTransactionEditModalProps {
   allocationSummary?: AllocationSummary;
   allExpenseRecords?: ExpenseRecord[];
   expenseAllocMap?: Map<string, AllocationSummary>;
+  allIncomeRecords?: IncomeRecord[];
+  incomeAllocMap?: Map<string, AllocationSummary>;
   isLoadingPartnerRecords?: boolean;
   isMutatingLink?: boolean;
   onClose: () => void;
@@ -52,6 +56,12 @@ interface BankTransactionEditModalProps {
   onAddLink?: (
     transaction: NormalizedTransaction,
     expense: ExpenseRecord,
+    allocatedAmount: number,
+    notes: string
+  ) => Promise<void>;
+  onAddIncomeLink?: (
+    transaction: NormalizedTransaction,
+    income: IncomeRecord,
     allocatedAmount: number,
     notes: string
   ) => Promise<void>;
@@ -77,11 +87,14 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
   allocationSummary,
   allExpenseRecords = [],
   expenseAllocMap,
+  allIncomeRecords = [],
+  incomeAllocMap,
   isLoadingPartnerRecords = false,
   isMutatingLink = false,
   onClose,
   onSave,
   onAddLink,
+  onAddIncomeLink,
   onUnlink,
 }) => {
   const [description, setDescription] = useState('');
@@ -95,8 +108,9 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
 
   // Add-link picker state
   const [showAddPicker, setShowAddPicker] = useState(false);
-  const [expSearch, setExpSearch] = useState('');
+  const [partnerSearch, setPartnerSearch] = useState('');
   const [pickedExpense, setPickedExpense] = useState<ExpenseRecord | null>(null);
+  const [pickedIncome, setPickedIncome] = useState<IncomeRecord | null>(null);
   const [allocAmountStr, setAllocAmountStr] = useState('');
   const [linkNotes, setLinkNotes] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -107,9 +121,10 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
     setLinkError(null);
     setShowAddPicker(false);
     setPickedExpense(null);
+    setPickedIncome(null);
     setAllocAmountStr('');
     setLinkNotes('');
-    setExpSearch('');
+    setPartnerSearch('');
     setDescription(transaction.description);
     setReferenceNumber(transaction.referenceNumber);
     setSource(transaction.source);
@@ -154,6 +169,15 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
     return m;
   }, [allExpenseRecords]);
 
+  const incomeByIdMap = useMemo(() => {
+    const m = new Map<string, IncomeRecord>();
+    for (const inc of allIncomeRecords) {
+      const k = inc.incId.trim().toLowerCase();
+      if (k && !m.has(k)) m.set(k, inc);
+    }
+    return m;
+  }, [allIncomeRecords]);
+
   const bankRemainingCents = useMemo(() => {
     if (!transaction) return 0;
     if (allocationSummary) return allocationSummary.remainingCents;
@@ -161,14 +185,14 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
   }, [transaction, allocationSummary]);
 
   const candidateExpenses = useMemo(() => {
-    if (!transaction) return [];
+    if (!transaction || transaction.transactionType !== 'Expense') return [];
     const existingPairs = new Set(
       (allocationSummary?.links ?? []).map((l) =>
         reconPairKey(l.bankUniqueId, l.targetType, l.targetId)
       )
     );
-    const q = expSearch.trim().toLowerCase();
-    const queryAmountCents = parseExactAmountQueryCents(expSearch);
+    const q = partnerSearch.trim().toLowerCase();
+    const queryAmountCents = parseExactAmountQueryCents(partnerSearch);
 
     return allExpenseRecords
       .filter((exp) => {
@@ -182,34 +206,30 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
 
         if (!q) return true;
         const fullCents = toCents(Math.abs(exp.amount));
-        const matchesExactAmount =
+        if (
           queryAmountCents !== null &&
-          (rem === queryAmountCents || fullCents === queryAmountCents);
-        if (matchesExactAmount) return true;
-
+          (rem === queryAmountCents || fullCents === queryAmountCents)
+        ) {
+          return true;
+        }
         const hay =
           `${exp.expId} ${exp.date} ${exp.category} ${exp.subCategory} ${exp.description}`.toLowerCase();
         return hay.includes(q);
       })
       .sort((a, b) => {
-        // Prioritize exact searched amount match, then exact bank remaining match, then same date, then newest date
-        const aSummary = expenseAllocMap?.get(expenseRecordKey(a));
-        const aRem = aSummary ? aSummary.remainingCents : toCents(Math.abs(a.amount));
-        const bSummary = expenseAllocMap?.get(expenseRecordKey(b));
-        const bRem = bSummary ? bSummary.remainingCents : toCents(Math.abs(b.amount));
-
+        const aRem =
+          expenseAllocMap?.get(expenseRecordKey(a))?.remainingCents ??
+          toCents(Math.abs(a.amount));
+        const bRem =
+          expenseAllocMap?.get(expenseRecordKey(b))?.remainingCents ??
+          toCents(Math.abs(b.amount));
         if (queryAmountCents !== null) {
-          const aQueryMatch =
-            aRem === queryAmountCents || toCents(Math.abs(a.amount)) === queryAmountCents
-              ? 1
-              : 0;
-          const bQueryMatch =
-            bRem === queryAmountCents || toCents(Math.abs(b.amount)) === queryAmountCents
-              ? 1
-              : 0;
-          if (bQueryMatch !== aQueryMatch) return bQueryMatch - aQueryMatch;
+          const aMatch =
+            aRem === queryAmountCents || toCents(Math.abs(a.amount)) === queryAmountCents ? 1 : 0;
+          const bMatch =
+            bRem === queryAmountCents || toCents(Math.abs(b.amount)) === queryAmountCents ? 1 : 0;
+          if (bMatch !== aMatch) return bMatch - aMatch;
         }
-
         const aExact = Math.abs(aRem - bankRemainingCents) <= 1 ? 1 : 0;
         const bExact = Math.abs(bRem - bankRemainingCents) <= 1 ? 1 : 0;
         if (bExact !== aExact) return bExact - aExact;
@@ -219,10 +239,82 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
         return b.date.localeCompare(a.date);
       })
       .slice(0, 60);
-  }, [transaction, allocationSummary, allExpenseRecords, expenseAllocMap, expSearch, bankRemainingCents]);
+  }, [
+    transaction,
+    allocationSummary,
+    allExpenseRecords,
+    expenseAllocMap,
+    partnerSearch,
+    bankRemainingCents,
+  ]);
+
+  const candidateIncomes = useMemo(() => {
+    if (!transaction || transaction.transactionType !== 'Income') return [];
+    const existingPairs = new Set(
+      (allocationSummary?.links ?? []).map((l) =>
+        reconPairKey(l.bankUniqueId, l.targetType, l.targetId)
+      )
+    );
+    const q = partnerSearch.trim().toLowerCase();
+    const queryAmountCents = parseExactAmountQueryCents(partnerSearch);
+
+    return allIncomeRecords
+      .filter((inc) => {
+        if (typeof inc.sheetRowNumber !== 'number' || inc.sheetRowNumber < 1) return false;
+        const pKey = reconPairKey(transaction.uniqueId, 'Income', inc.incId);
+        if (existingPairs.has(pKey)) return false;
+
+        const incSummary = incomeAllocMap?.get(incomeRecordKey(inc));
+        const rem = incSummary ? incSummary.remainingCents : toCents(Math.abs(inc.amount));
+        if (rem <= RECON_PENNY_TOLERANCE_CENTS) return false;
+
+        if (!q) return true;
+        const fullCents = toCents(Math.abs(inc.amount));
+        if (
+          queryAmountCents !== null &&
+          (rem === queryAmountCents || fullCents === queryAmountCents)
+        ) {
+          return true;
+        }
+        const hay =
+          `${inc.incId} ${inc.date} ${inc.category} ${inc.subCategory} ${inc.description}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .sort((a, b) => {
+        const aRem =
+          incomeAllocMap?.get(incomeRecordKey(a))?.remainingCents ??
+          toCents(Math.abs(a.amount));
+        const bRem =
+          incomeAllocMap?.get(incomeRecordKey(b))?.remainingCents ??
+          toCents(Math.abs(b.amount));
+        if (queryAmountCents !== null) {
+          const aMatch =
+            aRem === queryAmountCents || toCents(Math.abs(a.amount)) === queryAmountCents ? 1 : 0;
+          const bMatch =
+            bRem === queryAmountCents || toCents(Math.abs(b.amount)) === queryAmountCents ? 1 : 0;
+          if (bMatch !== aMatch) return bMatch - aMatch;
+        }
+        const aExact = Math.abs(aRem - bankRemainingCents) <= 1 ? 1 : 0;
+        const bExact = Math.abs(bRem - bankRemainingCents) <= 1 ? 1 : 0;
+        if (bExact !== aExact) return bExact - aExact;
+        const aSameDate = a.date === transaction.date ? 1 : 0;
+        const bSameDate = b.date === transaction.date ? 1 : 0;
+        if (bSameDate !== aSameDate) return bSameDate - aSameDate;
+        return b.date.localeCompare(a.date);
+      })
+      .slice(0, 60);
+  }, [
+    transaction,
+    allocationSummary,
+    allIncomeRecords,
+    incomeAllocMap,
+    partnerSearch,
+    bankRemainingCents,
+  ]);
 
   if (!isOpen || !transaction) return null;
 
+  const isIncomeTx = transaction.transactionType === 'Income';
   const hasManagedLinks = (allocationSummary?.links.length ?? 0) > 0;
   const isFullLinked = allocationSummary?.status === 'full';
   const isPartialLinked = allocationSummary?.status === 'partial';
@@ -238,9 +330,9 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
 
   const canManageSheetLinks =
     Boolean(transaction.sheetRowNumber) &&
-    transaction.transactionType === 'Expense' &&
-    Boolean(onAddLink) &&
-    Boolean(onUnlink);
+    Boolean(onUnlink) &&
+    ((transaction.transactionType === 'Expense' && Boolean(onAddLink)) ||
+      (transaction.transactionType === 'Income' && Boolean(onAddIncomeLink)));
 
   const handleTargetIdChange = (nextVal: string) => {
     setTargetId(nextVal);
@@ -252,14 +344,24 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
   const handleSelectPartnerExpense = (exp: ExpenseRecord) => {
     setLinkError(null);
     setPickedExpense(exp);
+    setPickedIncome(null);
     const expSummary = expenseAllocMap?.get(expenseRecordKey(exp));
     const expRemCents = expSummary ? expSummary.remainingCents : toCents(Math.abs(exp.amount));
     const suggestedCents = Math.min(bankRemainingCents, expRemCents);
     setAllocAmountStr(fromCents(suggestedCents).toFixed(2));
   };
 
+  const handleSelectPartnerIncome = (inc: IncomeRecord) => {
+    setLinkError(null);
+    setPickedIncome(inc);
+    setPickedExpense(null);
+    const incSummary = incomeAllocMap?.get(incomeRecordKey(inc));
+    const incRemCents = incSummary ? incSummary.remainingCents : toCents(Math.abs(inc.amount));
+    const suggestedCents = Math.min(bankRemainingCents, incRemCents);
+    setAllocAmountStr(fromCents(suggestedCents).toFixed(2));
+  };
+
   const handleConfirmAddLink = async () => {
-    if (!pickedExpense || !onAddLink) return;
     const parsed = Number(allocAmountStr);
     const allocCents = toCents(parsed);
     if (!Number.isFinite(parsed) || allocCents <= 0) {
@@ -272,6 +374,35 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
       );
       return;
     }
+
+    if (isIncomeTx) {
+      if (!pickedIncome || !onAddIncomeLink) return;
+      const incSummary = incomeAllocMap?.get(incomeRecordKey(pickedIncome));
+      const incRemCents = incSummary
+        ? incSummary.remainingCents
+        : toCents(Math.abs(pickedIncome.amount));
+      if (allocCents > incRemCents + RECON_PENNY_TOLERANCE_CENTS) {
+        setLinkError(
+          `Amount exceeds Income remaining balance (${formatUsd(fromCents(incRemCents))}).`
+        );
+        return;
+      }
+
+      setLinkError(null);
+      try {
+        await onAddIncomeLink(transaction, pickedIncome, fromCents(allocCents), linkNotes.trim());
+        setShowAddPicker(false);
+        setPickedIncome(null);
+        setAllocAmountStr('');
+        setLinkNotes('');
+        setPartnerSearch('');
+      } catch (err) {
+        setLinkError(err instanceof Error ? err.message : 'Failed to add income link.');
+      }
+      return;
+    }
+
+    if (!pickedExpense || !onAddLink) return;
     const expSummary = expenseAllocMap?.get(expenseRecordKey(pickedExpense));
     const expRemCents = expSummary
       ? expSummary.remainingCents
@@ -290,7 +421,7 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
       setPickedExpense(null);
       setAllocAmountStr('');
       setLinkNotes('');
-      setExpSearch('');
+      setPartnerSearch('');
     } catch (err) {
       setLinkError(err instanceof Error ? err.message : 'Failed to add link.');
     }
@@ -355,7 +486,8 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
                   : ' (Staged Row)'}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Manage linked Expense allocations, category, and metadata for Bank_Ledger.
+                Manage linked {isIncomeTx ? 'Income' : 'Expense'} allocations, category, and
+                metadata for Bank_Ledger.
               </p>
             </div>
           </div>
@@ -411,14 +543,14 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
             </div>
           </div>
 
-          {/* Linked Allocations Panel (for sheet-saved Bank Expense rows) */}
+          {/* Linked Allocations Panel (for sheet-saved Bank Expense or Income rows) */}
           {canManageSheetLinks && (
             <div className="rounded-md border border-slate-200 bg-slate-50/70 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <Link2 className="h-4 w-4 text-teal-700" aria-hidden="true" />
                   <span className="text-xs font-semibold text-slate-900">
-                    Linked Expense Allocations
+                    Linked {isIncomeTx ? 'Income' : 'Expense'} Allocations
                   </span>
                   {isFullLinked ? (
                     <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
@@ -448,7 +580,11 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
                     className="inline-flex items-center gap-1 rounded border border-teal-700 bg-white px-2.5 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-50 disabled:opacity-50"
                   >
                     <Plus className="h-3 w-3" aria-hidden="true" />
-                    {showAddPicker ? 'Hide Picker' : 'Add Expense Link'}
+                    {showAddPicker
+                      ? 'Hide Picker'
+                      : isIncomeTx
+                        ? 'Add Income Link'
+                        : 'Add Expense Link'}
                   </button>
                 )}
               </div>
@@ -465,7 +601,10 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
               {hasManagedLinks && (
                 <div className="divide-y divide-slate-200 overflow-hidden rounded border border-slate-200 bg-white">
                   {allocationSummary!.links.map((link) => {
-                    const partner = expenseByIdMap.get(link.targetId.trim().toLowerCase());
+                    const partner =
+                      link.targetType === 'Income'
+                        ? incomeByIdMap.get(link.targetId.trim().toLowerCase())
+                        : expenseByIdMap.get(link.targetId.trim().toLowerCase());
                     return (
                       <div
                         key={link.linkId}
@@ -473,7 +612,15 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                            <span className="font-semibold text-teal-700">{link.targetId}</span>
+                            <span
+                              className={`font-semibold ${
+                                link.targetType === 'Income'
+                                  ? 'text-emerald-700'
+                                  : 'text-teal-700'
+                              }`}
+                            >
+                              {link.targetId}
+                            </span>
                             {partner && (
                               <>
                                 <span className="text-slate-400">·</span>
@@ -526,9 +673,13 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
                     />
                     <input
                       type="search"
-                      value={expSearch}
-                      onChange={(e) => setExpSearch(e.target.value)}
-                      placeholder="Search Expense_Ledger by Exp_ID, exact amount, description, category, date..."
+                      value={partnerSearch}
+                      onChange={(e) => setPartnerSearch(e.target.value)}
+                      placeholder={
+                        isIncomeTx
+                          ? 'Search Income_Ledger by Inc_ID, exact amount, description, category, date...'
+                          : 'Search Expense_Ledger by Exp_ID, exact amount, description, category, date...'
+                      }
                       className="w-full rounded border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
                     />
                   </div>
@@ -536,8 +687,54 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
                   {isLoadingPartnerRecords ? (
                     <div className="flex items-center justify-center gap-2 py-4 text-xs text-slate-500">
                       <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
-                      Loading Expense_Ledger records...
+                      Loading {isIncomeTx ? 'Income_Ledger' : 'Expense_Ledger'} records...
                     </div>
+                  ) : isIncomeTx ? (
+                    candidateIncomes.length === 0 ? (
+                      <div className="py-3 text-center text-xs text-slate-500">
+                        No open Income_Ledger items match your search.
+                      </div>
+                    ) : (
+                      <div className="max-h-40 divide-y divide-slate-100 overflow-y-auto rounded border border-slate-200">
+                        {candidateIncomes.map((inc) => {
+                          const isPicked = pickedIncome?.incId === inc.incId;
+                          const incSummary = incomeAllocMap?.get(incomeRecordKey(inc));
+                          const rem = incSummary
+                            ? incSummary.remainingAmount
+                            : Math.abs(inc.amount);
+                          return (
+                            <button
+                              key={incomeRecordKey(inc)}
+                              type="button"
+                              onClick={() => handleSelectPartnerIncome(inc)}
+                              className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                                isPicked ? 'bg-teal-50 text-teal-950' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                                  <span className="font-semibold text-emerald-700">
+                                    {inc.incId}
+                                  </span>
+                                  <span className="text-slate-400">·</span>
+                                  <span className="text-slate-600">{inc.date}</span>
+                                  <span className="text-slate-400">·</span>
+                                  <span className="font-sans text-slate-600">
+                                    {inc.category || 'Uncategorized'}
+                                  </span>
+                                </div>
+                                <div className="truncate text-[11px] text-slate-700">
+                                  {inc.description}
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                                {formatUsd(rem)}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )
                   ) : candidateExpenses.length === 0 ? (
                     <div className="py-3 text-center text-xs text-slate-500">
                       No open Expense_Ledger items match your search.
@@ -582,7 +779,7 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
                     </div>
                   )}
 
-                  {pickedExpense && (
+                  {(pickedExpense || pickedIncome) && (
                     <div className="grid grid-cols-1 gap-2 rounded border border-slate-200 bg-slate-50 p-2.5 sm:grid-cols-3">
                       <div>
                         <label
@@ -630,7 +827,7 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
                               Linking...
                             </>
                           ) : (
-                            `Link ${pickedExpense.expId}`
+                            `Link ${pickedIncome ? pickedIncome.incId : pickedExpense?.expId}`
                           )}
                         </button>
                       </div>
@@ -711,7 +908,7 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
 
             <div>
               <label htmlFor="bank-edit-target-id" className="block text-xs font-medium text-slate-700">
-                Target ID (Linked Exp_ID)
+                Target ID ({isIncomeTx ? 'Linked Inc_ID' : 'Linked Exp_ID'})
                 {hasManagedLinks && (
                   <span className="ml-1.5 font-normal text-slate-500">
                     (Synced from Linked Allocations)
@@ -724,7 +921,11 @@ export const BankTransactionEditModal: React.FC<BankTransactionEditModalProps> =
                 value={targetId}
                 onChange={(e) => handleTargetIdChange(e.target.value)}
                 disabled={busy || hasManagedLinks}
-                placeholder="Optional Expense Exp_ID (e.g. 1794090597)"
+                placeholder={
+                  isIncomeTx
+                    ? 'Optional Income Inc_ID (e.g. INC-20260401-1234)'
+                    : 'Optional Expense Exp_ID (e.g. 1794090597)'
+                }
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none disabled:bg-slate-100 disabled:text-slate-600"
               />
             </div>

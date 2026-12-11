@@ -62,7 +62,7 @@ function expandYear(yearStr: string): number {
   return num;
 }
 
-export function normalizeDate(raw: string): string | null {
+export function normalizeDate(raw: string, fallbackYear?: number): string | null {
   const s = raw.trim();
   if (!s) return null;
 
@@ -107,6 +107,38 @@ export function normalizeDate(raw: string): string | null {
     const y = expandYear(m[3]);
     if (mo && d >= 1 && d <= 31) {
       return `${y}-${mo}-${pad2(d)}`;
+    }
+  }
+
+  const defaultYear = fallbackYear ?? new Date().getFullYear();
+
+  // DD-MMM or DD MMM without year (e.g. 11-Oct, 5 Nov — common Excel CSV export format)
+  m = s.match(/^(\d{1,2})[-\s]([A-Za-z]{3,9})$/);
+  if (m) {
+    const mo = MONTHS[m[2].toLowerCase()];
+    const d = parseInt(m[1], 10);
+    if (mo && d >= 1 && d <= 31) {
+      return `${defaultYear}-${mo}-${pad2(d)}`;
+    }
+  }
+
+  // MMM-DD or MMM DD without year (e.g. Oct-11, Oct 11)
+  m = s.match(/^([A-Za-z]{3,9})[-\s]+(\d{1,2})$/);
+  if (m) {
+    const mo = MONTHS[m[1].toLowerCase()];
+    const d = parseInt(m[2], 10);
+    if (mo && d >= 1 && d <= 31) {
+      return `${defaultYear}-${mo}-${pad2(d)}`;
+    }
+  }
+
+  // M/D without year (e.g. 10/11)
+  m = s.match(/^(\d{1,2})\/(\d{1,2})$/);
+  if (m) {
+    const mo = parseInt(m[1], 10);
+    const d = parseInt(m[2], 10);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      return `${defaultYear}-${pad2(mo)}-${pad2(d)}`;
     }
   }
 

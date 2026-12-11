@@ -5,6 +5,12 @@ import {
   LoadedExpenseWorkspace,
 } from './expenseSheets';
 import {
+  batchUpdateIncomeReconIds,
+  fetchIncomeWorkspace,
+  INCOME_SPREADSHEET_ID,
+  LoadedIncomeWorkspace,
+} from './incomeSheets';
+import {
   BankSheetColumnLayout,
   batchUpdateBankReconciliation,
   fetchSheetLedger,
@@ -38,10 +44,12 @@ export interface ExecutedReconResult {
   deletedLinksCount: number;
   bankUpdatedCount: number;
   expenseUpdatedCount: number;
+  incomeUpdatedCount: number;
   updatedTabs: AccountType[];
   reconLinks: ReconLink[];
   bankLedgers: Record<AccountType, LoadedSheetLedger>;
   expenseWorkspace: LoadedExpenseWorkspace;
+  incomeWorkspace: LoadedIncomeWorkspace | null;
 }
 
 function toColumnLayout(ledger: LoadedSheetLedger): BankSheetColumnLayout {
@@ -63,17 +71,23 @@ function toColumnLayout(ledger: LoadedSheetLedger): BankSheetColumnLayout {
 /**
  * Atomically validates and commits new Recon_Links (materializing any touched
  * legacy 1:1 virtual links) and applies derived Target_ID, Recon_Source_ID,
- * Is_Recon, and Category updates across Bank_Ledger and Expense_Ledger.
+ * Is_Recon, and Category updates across Bank_Ledger, Expense_Ledger, and Income_Ledger.
  */
 export async function executeAddReconLinks(
   accessToken: string,
   candidates: NewReconLinkInput[]
 ): Promise<ExecutedReconResult> {
-  const [pujaLedger, regularLedger, expenseWorkspace, loadedLinks] =
+  const needsIncome = candidates.some((c) => c.targetType === 'Income');
+
+  const [pujaLedger, regularLedger, expenseWorkspace, incomeWorkspace, loadedLinks] =
     await Promise.all([
       fetchSheetLedger(accessToken, TARGET_SPREADSHEET_ID, 'Puja'),
       fetchSheetLedger(accessToken, TARGET_SPREADSHEET_ID, 'Regular'),
       fetchExpenseWorkspace(accessToken, EXPENSE_SPREADSHEET_ID),
+      fetchIncomeWorkspace(accessToken, INCOME_SPREADSHEET_ID).catch((err) => {
+        if (needsIncome) throw err;
+        return null;
+      }),
       fetchReconLinks(accessToken, TARGET_SPREADSHEET_ID).catch(() => null),
     ]);
 
@@ -86,17 +100,21 @@ export async function executeAddReconLinks(
     })),
   ];
 
+  const incomeRecords = incomeWorkspace?.records ?? [];
+
   const effectiveLinks = buildEffectiveReconLinks(
     sheetLinks,
     bankEntries,
-    expenseWorkspace.records
+    expenseWorkspace.records,
+    incomeRecords
   );
 
   const plan = planCommitReconLinks(
     candidates,
     effectiveLinks,
     bankEntries,
-    expenseWorkspace.records
+    expenseWorkspace.records,
+    incomeRecords
   );
 
   if (!plan.valid) {
@@ -157,8 +175,17 @@ export async function executeAddReconLinks(
     );
   }
 
+  let incomeUpdatedCount = 0;
+  if (plan.incomeUpdates.length > 0 && incomeWorkspace) {
+    incomeUpdatedCount = await batchUpdateIncomeReconIds(
+      accessToken,
+      incomeWorkspace.meta,
+      plan.incomeUpdates
+    );
+  }
+
   // Re-fetch authoritative state so callers stay 100% in sync with Google Sheets
-  const [freshPuja, freshRegular, freshExpenseWs, freshLinks] = await Promise.all([
+  const [freshPuja, freshRegular, freshExpenseWs, freshIncomeWs, freshLinks] = await Promise.all([
     updatedTabs.includes('Puja')
       ? fetchSheetLedger(accessToken, TARGET_SPREADSHEET_ID, 'Puja')
       : Promise.resolve(pujaLedger),
@@ -168,6 +195,9 @@ export async function executeAddReconLinks(
     expenseUpdatedCount > 0
       ? fetchExpenseWorkspace(accessToken, EXPENSE_SPREADSHEET_ID)
       : Promise.resolve(expenseWorkspace),
+    incomeUpdatedCount > 0
+      ? fetchIncomeWorkspace(accessToken, INCOME_SPREADSHEET_ID).catch(() => incomeWorkspace)
+      : Promise.resolve(incomeWorkspace),
     fetchReconLinks(accessToken, TARGET_SPREADSHEET_ID).catch(() => loadedLinks),
   ]);
 
@@ -176,6 +206,7 @@ export async function executeAddReconLinks(
     deletedLinksCount: 0,
     bankUpdatedCount,
     expenseUpdatedCount,
+    incomeUpdatedCount,
     updatedTabs,
     reconLinks: freshLinks?.links ?? plan.nextEffectiveLinks,
     bankLedgers: {
@@ -183,13 +214,14 @@ export async function executeAddReconLinks(
       Regular: freshRegular,
     },
     expenseWorkspace: freshExpenseWs,
+    incomeWorkspace: freshIncomeWs,
   };
 }
 
 /**
  * Unlinks a single reconciliation pair (either explicit Recon_Links row or legacy
  * virtual 1:1 pair) and propagates reverted Target_ID, Recon_Source_ID, Is_Recon,
- * and Category ("Multiple" -> single or "") updates across both spreadsheets.
+ * and Category ("Multiple" -> single or "") updates across spreadsheets.
  */
 export async function executeUnlinkReconLink(
   accessToken: string,
@@ -199,11 +231,17 @@ export async function executeUnlinkReconLink(
     targetId: string;
   }
 ): Promise<ExecutedReconResult> {
-  const [pujaLedger, regularLedger, expenseWorkspace, loadedLinks] =
+  const needsIncome = pair.targetType === 'Income';
+
+  const [pujaLedger, regularLedger, expenseWorkspace, incomeWorkspace, loadedLinks] =
     await Promise.all([
       fetchSheetLedger(accessToken, TARGET_SPREADSHEET_ID, 'Puja'),
       fetchSheetLedger(accessToken, TARGET_SPREADSHEET_ID, 'Regular'),
       fetchExpenseWorkspace(accessToken, EXPENSE_SPREADSHEET_ID),
+      fetchIncomeWorkspace(accessToken, INCOME_SPREADSHEET_ID).catch((err) => {
+        if (needsIncome) throw err;
+        return null;
+      }),
       fetchReconLinks(accessToken, TARGET_SPREADSHEET_ID).catch(() => null),
     ]);
 
@@ -215,11 +253,13 @@ export async function executeUnlinkReconLink(
       tx,
     })),
   ];
+  const incomeRecords = incomeWorkspace?.records ?? [];
 
   const effectiveLinks = buildEffectiveReconLinks(
     sheetLinks,
     bankEntries,
-    expenseWorkspace.records
+    expenseWorkspace.records,
+    incomeRecords
   );
 
   const targetKey = reconPairKey(
@@ -249,7 +289,8 @@ export async function executeUnlinkReconLink(
     matchingLink,
     effectiveLinks,
     bankEntries,
-    expenseWorkspace.records
+    expenseWorkspace.records,
+    incomeRecords
   );
 
   let deletedLinksCount = 0;
@@ -294,7 +335,16 @@ export async function executeUnlinkReconLink(
     );
   }
 
-  const [freshPuja, freshRegular, freshExpenseWs, freshLinks] = await Promise.all([
+  let incomeUpdatedCount = 0;
+  if (plan.incomeUpdates.length > 0 && incomeWorkspace) {
+    incomeUpdatedCount = await batchUpdateIncomeReconIds(
+      accessToken,
+      incomeWorkspace.meta,
+      plan.incomeUpdates
+    );
+  }
+
+  const [freshPuja, freshRegular, freshExpenseWs, freshIncomeWs, freshLinks] = await Promise.all([
     updatedTabs.includes('Puja')
       ? fetchSheetLedger(accessToken, TARGET_SPREADSHEET_ID, 'Puja')
       : Promise.resolve(pujaLedger),
@@ -304,6 +354,9 @@ export async function executeUnlinkReconLink(
     expenseUpdatedCount > 0
       ? fetchExpenseWorkspace(accessToken, EXPENSE_SPREADSHEET_ID)
       : Promise.resolve(expenseWorkspace),
+    incomeUpdatedCount > 0
+      ? fetchIncomeWorkspace(accessToken, INCOME_SPREADSHEET_ID).catch(() => incomeWorkspace)
+      : Promise.resolve(incomeWorkspace),
     fetchReconLinks(accessToken, TARGET_SPREADSHEET_ID).catch(() => loadedLinks),
   ]);
 
@@ -312,6 +365,7 @@ export async function executeUnlinkReconLink(
     deletedLinksCount,
     bankUpdatedCount,
     expenseUpdatedCount,
+    incomeUpdatedCount,
     updatedTabs,
     reconLinks: freshLinks?.links ?? plan.nextEffectiveLinks,
     bankLedgers: {
@@ -319,6 +373,7 @@ export async function executeUnlinkReconLink(
       Regular: freshRegular,
     },
     expenseWorkspace: freshExpenseWs,
+    incomeWorkspace: freshIncomeWs,
   };
 }
 
@@ -344,6 +399,41 @@ export async function syncExpenseCategoryToReconLinks(
     .filter(
       (l) =>
         l.targetType === 'Expense' &&
+        l.targetId.trim().toLowerCase() === targetNorm &&
+        l.sheetRowNumber !== null &&
+        l.category.trim() !== trimmedCat
+    )
+    .map((l) => ({
+      sheetRowNumber: l.sheetRowNumber!,
+      category: trimmedCat,
+    }));
+
+  if (patches.length === 0) return 0;
+  return updateReconLinkRows(accessToken, patches, TARGET_SPREADSHEET_ID);
+}
+
+/**
+ * Syncs an Income record's updated Category into any matching explicit Recon_Links rows
+ * so linked Bank_Ledger rows update between a single Category and "Multiple".
+ */
+export async function syncIncomeCategoryToReconLinks(
+  accessToken: string,
+  incId: string,
+  nextCategory: string
+): Promise<number> {
+  const loadedLinks = await fetchReconLinks(
+    accessToken,
+    TARGET_SPREADSHEET_ID
+  ).catch(() => null);
+  if (!loadedLinks || loadedLinks.links.length === 0) return 0;
+
+  const targetNorm = incId.trim().toLowerCase();
+  const trimmedCat = nextCategory.trim();
+
+  const patches = loadedLinks.links
+    .filter(
+      (l) =>
+        l.targetType === 'Income' &&
         l.targetId.trim().toLowerCase() === targetNorm &&
         l.sheetRowNumber !== null &&
         l.category.trim() !== trimmedCat

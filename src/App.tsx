@@ -70,18 +70,30 @@ import {
   BankTransactionEditModal,
   BankTransactionEditPayload,
 } from './components/BankTransactionEditModal';
-import { ReconcileCompleteSummary, ReconcileModal } from './components/ReconcileModal';
+import {
+  ReconcileCompleteSummary,
+  ReconcileLedgerType,
+  ReconcileModal,
+} from './components/ReconcileModal';
 import { ExpenseModule } from './components/expense/ExpenseModule';
+import { IncomeModule } from './components/income/IncomeModule';
 import { ChatbotModule } from './components/chatbot/ChatbotModule';
 import { CheckModule } from './components/checks/CheckModule';
 import { AmazonModule } from './components/amazon/AmazonModule';
 import { ExpenseRecord } from './types/expense';
+import { IncomeRecord } from './types/income';
 import {
   batchUpdateExpenseReconIds,
   EXPENSE_SPREADSHEET_ID,
   fetchExpenseCategories,
   fetchExpenseWorkspace,
 } from './services/expenseSheets';
+import {
+  batchUpdateIncomeReconIds,
+  fetchIncomeCategories,
+  fetchIncomeWorkspace,
+  INCOME_SPREADSHEET_ID,
+} from './services/incomeSheets';
 import { ReconLink } from './types/reconciliation';
 import { CHECK_SPREADSHEET_ID, fetchCheckLedger } from './services/checkSheets';
 import { fetchReconLinks } from './services/reconLinksSheets';
@@ -94,12 +106,13 @@ import {
   buildEffectiveReconLinks,
   computeBankAllocationMap,
   computeExpenseAllocationMap,
+  computeIncomeAllocationMap,
   MULTIPLE_CATEGORY_LABEL,
   parseExactAmountQueryCents,
 } from './utils/reconAllocations';
 import { BankLedgerEntry, findLinkedSyncUpdates } from './utils/reconciler';
 
-type ActiveModule = 'statements' | 'expenses' | 'checks' | 'amazon' | 'chatbot';
+type ActiveModule = 'statements' | 'expenses' | 'income' | 'checks' | 'amazon' | 'chatbot';
 type StatusFilter = 'all' | 'ready' | 'review' | 'discarded' | 'in-sheet';
 type TypeFilter = 'all' | 'Income' | 'Expense';
 type LinkFilter =
@@ -223,6 +236,7 @@ export default function App() {
     },
   });
   const [expenseCategories, setExpenseCategories] = useState<string[]>([]);
+  const [incomeCategories, setIncomeCategories] = useState<string[]>([]);
   const [bankLookupCategories, setBankLookupCategories] = useState<BankLookUpCategories>({
     expenseCategories: [],
     incomeCategories: [],
@@ -230,6 +244,7 @@ export default function App() {
   const [checkLedgerRecords, setCheckLedgerRecords] = useState<CheckRecord[]>([]);
   const [reconLinks, setReconLinks] = useState<ReconLink[]>([]);
   const [expenseRecords, setExpenseRecords] = useState<ExpenseRecord[]>([]);
+  const [incomeRecords, setIncomeRecords] = useState<IncomeRecord[]>([]);
   const [isLoadingModalExpenses, setIsLoadingModalExpenses] = useState(false);
   const [isMutatingBankLink, setIsMutatingBankLink] = useState(false);
   const [bankFieldOverrides, setBankFieldOverrides] = useState<
@@ -264,6 +279,8 @@ export default function App() {
   const [pendingSyncPlan, setPendingSyncPlan] = useState<SyncPlan | null>(null);
   const [syncResult, setSyncResult] = useState<SyncResult | null>(null);
   const [reconcileModalOpen, setReconcileModalOpen] = useState(false);
+  const [reconcileInitialLedger, setReconcileInitialLedger] =
+    useState<ReconcileLedgerType>('Expense');
   const [expenseRefreshNonce, setExpenseRefreshNonce] = useState(0);
   const [reconcileMessage, setReconcileMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -349,6 +366,17 @@ export default function App() {
     }
   }, []);
 
+  const loadIncomeCategoriesList = useCallback(async (explicitToken?: string) => {
+    const token = explicitToken ?? (await getAccessToken());
+    if (!token) return;
+    try {
+      const cats = await fetchIncomeCategories(token, INCOME_SPREADSHEET_ID);
+      setIncomeCategories(cats);
+    } catch {
+      // Non-blocking: Bank ledger still functions if Income LookUp tab cannot be read
+    }
+  }, []);
+
   const loadBankLookupCategories = useCallback(async (explicitToken?: string) => {
     const token = explicitToken ?? (await getAccessToken());
     if (!token) return;
@@ -379,12 +407,14 @@ export default function App() {
 
       syncLinkedInFlightRef.current = true;
       try {
-        const [pujaLoaded, regularLoaded, expenseWs, loadedReconLinks] = await Promise.all([
-          fetchSheetLedger(token, TARGET_SPREADSHEET_ID, 'Puja'),
-          fetchSheetLedger(token, TARGET_SPREADSHEET_ID, 'Regular'),
-          fetchExpenseWorkspace(token, EXPENSE_SPREADSHEET_ID),
-          fetchReconLinks(token, TARGET_SPREADSHEET_ID).catch(() => null),
-        ]);
+        const [pujaLoaded, regularLoaded, expenseWs, incomeWs, loadedReconLinks] =
+          await Promise.all([
+            fetchSheetLedger(token, TARGET_SPREADSHEET_ID, 'Puja'),
+            fetchSheetLedger(token, TARGET_SPREADSHEET_ID, 'Regular'),
+            fetchExpenseWorkspace(token, EXPENSE_SPREADSHEET_ID),
+            fetchIncomeWorkspace(token, INCOME_SPREADSHEET_ID).catch(() => null),
+            fetchReconLinks(token, TARGET_SPREADSHEET_ID).catch(() => null),
+          ]);
 
         const bankEntries: BankLedgerEntry[] = [
           ...pujaLoaded.transactions.map((tx) => ({ tab: 'Puja' as AccountType, tx })),
@@ -395,11 +425,15 @@ export default function App() {
           setReconLinks(loadedReconLinks.links);
         }
         setExpenseRecords(expenseWs.records);
+        if (incomeWs) {
+          setIncomeRecords(incomeWs.records);
+        }
 
         const plan = findLinkedSyncUpdates(
           bankEntries,
           expenseWs.records,
-          loadedReconLinks?.links ?? []
+          loadedReconLinks?.links ?? [],
+          incomeWs?.records ?? []
         );
 
         const mergeClearUncategorizedBankRule = (
@@ -444,9 +478,11 @@ export default function App() {
         const uncategorizedCleared =
           pujaMerged.uncategorizedCleared + regularMerged.uncategorizedCleared;
         const expPatches = plan.expenseUpdates;
+        const incPatches = plan.incomeUpdates;
 
         let bankUpdated = 0;
         let expenseUpdated = 0;
+        let incomeUpdated = 0;
 
         if (pujaPatches.length > 0) {
           bankUpdated += await batchUpdateBankReconciliation(
@@ -468,6 +504,9 @@ export default function App() {
         }
         if (expPatches.length > 0) {
           expenseUpdated = await batchUpdateExpenseReconIds(token, expenseWs.meta, expPatches);
+        }
+        if (incomeWs && incPatches.length > 0) {
+          incomeUpdated = await batchUpdateIncomeReconIds(token, incomeWs.meta, incPatches);
         }
 
         const applyBankPatches = (
@@ -535,19 +574,24 @@ export default function App() {
         if (expenseWs.lookups.categories.length > 0) {
           setExpenseCategories(expenseWs.lookups.categories);
         }
+        if (incomeWs && incomeWs.lookups.categories.length > 0) {
+          setIncomeCategories(incomeWs.lookups.categories);
+        }
 
-        if (expenseUpdated > 0) {
+        if (expenseUpdated > 0 || incomeUpdated > 0) {
           setExpenseRefreshNonce((n) => n + 1);
         }
 
-        if (!options?.silent && (bankUpdated > 0 || expenseUpdated > 0)) {
-          if (hasLinkedBankUpdates || expenseUpdated > 0) {
+        if (!options?.silent && (bankUpdated > 0 || expenseUpdated > 0 || incomeUpdated > 0)) {
+          if (hasLinkedBankUpdates || expenseUpdated > 0 || incomeUpdated > 0) {
             const uncatSuffix =
               uncategorizedCleared > 0
                 ? ` Cleared "${UNCATEGORIZED_CATEGORY_LABEL}" category (left blank) on ${uncategorizedCleared.toLocaleString()} Bank row(s).`
                 : '';
+            const incomeSuffix =
+              incomeUpdated > 0 ? ` and ${incomeUpdated.toLocaleString()} Income row(s)` : '';
             setReconcileMessage(
-              `Enforced linked reconciliation rule: set Is_Recon="Yes" and synced Category / Recon Source across ${bankUpdated.toLocaleString()} Bank row(s) and ${expenseUpdated.toLocaleString()} Expense row(s).${uncatSuffix}`
+              `Enforced linked reconciliation rule: set Is_Recon="Yes" and synced Category / Recon Source across ${bankUpdated.toLocaleString()} Bank row(s), ${expenseUpdated.toLocaleString()} Expense row(s)${incomeSuffix}.${uncatSuffix}`
             );
           } else if (uncategorizedCleared > 0) {
             setReconcileMessage(
@@ -612,9 +656,17 @@ export default function App() {
     if (isAdmin && !needsAuth) {
       void loadBankLookupCategories();
       void loadExpenseCategoriesList();
+      void loadIncomeCategoriesList();
       void loadCheckLedgerRecords();
     }
-  }, [isAdmin, needsAuth, loadBankLookupCategories, loadExpenseCategoriesList, loadCheckLedgerRecords]);
+  }, [
+    isAdmin,
+    needsAuth,
+    loadBankLookupCategories,
+    loadExpenseCategoriesList,
+    loadIncomeCategoriesList,
+    loadCheckLedgerRecords,
+  ]);
 
   useEffect(() => {
     if (isAdmin && !needsAuth && !hasAutoSyncedLinkedRef.current) {
@@ -1213,18 +1265,31 @@ export default function App() {
 
   const handleOpenBankEditModal = async (tx: NormalizedTransaction) => {
     setEditingBankTx(tx);
-    if (!tx.sheetRowNumber || tx.transactionType !== 'Expense') return;
+    if (!tx.sheetRowNumber) return;
     const token = await getAccessToken();
     if (!token) return;
     setIsLoadingModalExpenses(true);
     try {
-      const [expWs, loadedLinks] = await Promise.all([
-        fetchExpenseWorkspace(token, EXPENSE_SPREADSHEET_ID),
-        fetchReconLinks(token, TARGET_SPREADSHEET_ID).catch(() => null),
-      ]);
-      setExpenseRecords(expWs.records);
-      if (loadedLinks) {
-        setReconLinks(loadedLinks.links);
+      if (tx.transactionType === 'Income') {
+        const [incWs, loadedLinks] = await Promise.all([
+          fetchIncomeWorkspace(token, INCOME_SPREADSHEET_ID).catch(() => null),
+          fetchReconLinks(token, TARGET_SPREADSHEET_ID).catch(() => null),
+        ]);
+        if (incWs) {
+          setIncomeRecords(incWs.records);
+        }
+        if (loadedLinks) {
+          setReconLinks(loadedLinks.links);
+        }
+      } else {
+        const [expWs, loadedLinks] = await Promise.all([
+          fetchExpenseWorkspace(token, EXPENSE_SPREADSHEET_ID),
+          fetchReconLinks(token, TARGET_SPREADSHEET_ID).catch(() => null),
+        ]);
+        setExpenseRecords(expWs.records);
+        if (loadedLinks) {
+          setReconLinks(loadedLinks.links);
+        }
       }
     } catch {
       // Non-blocking: edit modal metadata still saves without partner picker
@@ -1265,9 +1330,56 @@ export default function App() {
         Regular: res.bankLedgers.Regular.transactions,
       });
       setExpenseRecords(res.expenseWorkspace.records);
+      if (res.incomeWorkspace) {
+        setIncomeRecords(res.incomeWorkspace.records);
+      }
       setExpenseRefreshNonce((n) => n + 1);
       setReconcileMessage(
         `Linked Bank ${tx.uniqueId} ↔ Expense ${expense.expId} ($${allocatedAmount.toFixed(2)}) in Recon_Links.`
+      );
+    } finally {
+      setIsMutatingBankLink(false);
+    }
+  };
+
+  const handleAddBankIncomeLink = async (
+    tx: NormalizedTransaction,
+    income: IncomeRecord,
+    allocatedAmount: number,
+    linkNotes: string
+  ) => {
+    const token = await getAccessToken();
+    if (!token) {
+      setNeedsAuth(true);
+      throw new Error('Sign in with Google to create reconciliation links.');
+    }
+
+    setIsMutatingBankLink(true);
+    try {
+      const res = await executeAddReconLinks(token, [
+        {
+          bankTab: account,
+          bankUniqueId: tx.uniqueId,
+          targetType: 'Income',
+          targetId: income.incId,
+          allocatedAmount,
+          category: income.category.trim(),
+          linkMode: 'Manual',
+          notes: linkNotes,
+        },
+      ]);
+      setReconLinks(res.reconLinks);
+      setSheetTransactionsByAccount({
+        Puja: res.bankLedgers.Puja.transactions,
+        Regular: res.bankLedgers.Regular.transactions,
+      });
+      setExpenseRecords(res.expenseWorkspace.records);
+      if (res.incomeWorkspace) {
+        setIncomeRecords(res.incomeWorkspace.records);
+      }
+      setExpenseRefreshNonce((n) => n + 1);
+      setReconcileMessage(
+        `Linked Bank ${tx.uniqueId} ↔ Income ${income.incId} ($${allocatedAmount.toFixed(2)}) in Recon_Links.`
       );
     } finally {
       setIsMutatingBankLink(false);
@@ -1297,6 +1409,9 @@ export default function App() {
         Regular: res.bankLedgers.Regular.transactions,
       });
       setExpenseRecords(res.expenseWorkspace.records);
+      if (res.incomeWorkspace) {
+        setIncomeRecords(res.incomeWorkspace.records);
+      }
       setExpenseRefreshNonce((n) => n + 1);
       setReconcileMessage(
         `Unlinked ${link.bankUniqueId} ↔ ${link.targetId} and updated ledger reconciliation status.`
@@ -1317,18 +1432,25 @@ export default function App() {
       await Promise.all([
         loadBankLookupCategories(token),
         loadExpenseCategoriesList(token),
+        loadIncomeCategoriesList(token),
       ]);
       try {
-        const expWs = await fetchExpenseWorkspace(token, EXPENSE_SPREADSHEET_ID);
+        const [expWs, incWs] = await Promise.all([
+          fetchExpenseWorkspace(token, EXPENSE_SPREADSHEET_ID),
+          fetchIncomeWorkspace(token, INCOME_SPREADSHEET_ID).catch(() => null),
+        ]);
         setExpenseRecords(expWs.records);
+        if (incWs) setIncomeRecords(incWs.records);
       } catch {
         // Non-blocking refresh for edit modal partner list
       }
     }
     setExpenseRefreshNonce((n) => n + 1);
+    const incUpdated = res.incomeUpdatedCount ?? 0;
     if (
       res.bankUpdatedCount === 0 &&
       res.expenseUpdatedCount === 0 &&
+      incUpdated === 0 &&
       (res.linksAppendedCount ?? 0) === 0
     ) {
       setReconcileMessage(
@@ -1339,9 +1461,15 @@ export default function App() {
         res.linksAppendedCount && res.linksAppendedCount > 0
           ? `recorded ${res.linksAppendedCount.toLocaleString()} Recon_Links row(s) and `
           : '';
-      setReconcileMessage(
-        `Reconciled expenses: ${linksPart}updated ${res.bankUpdatedCount.toLocaleString()} Bank row(s) and ${res.expenseUpdatedCount.toLocaleString()} Expense row(s).`
-      );
+      if (res.ledgerType === 'Income' || (incUpdated > 0 && res.expenseUpdatedCount === 0)) {
+        setReconcileMessage(
+          `Reconciled income: ${linksPart}updated ${res.bankUpdatedCount.toLocaleString()} Bank row(s) and ${incUpdated.toLocaleString()} Income row(s).`
+        );
+      } else {
+        setReconcileMessage(
+          `Reconciled expenses: ${linksPart}updated ${res.bankUpdatedCount.toLocaleString()} Bank row(s) and ${res.expenseUpdatedCount.toLocaleString()} Expense row(s).`
+        );
+      }
     }
   };
 
@@ -1579,10 +1707,13 @@ export default function App() {
     return base.filter((c) => !isUncategorizedCategory(c));
   }, [bankLookupCategories.expenseCategories, expenseCategories]);
 
-  const bankIncomeCategoryOptions = useMemo(
-    () => bankLookupCategories.incomeCategories,
-    [bankLookupCategories.incomeCategories]
-  );
+  const bankIncomeCategoryOptions = useMemo(() => {
+    const base =
+      bankLookupCategories.incomeCategories.length > 0
+        ? [...bankLookupCategories.incomeCategories]
+        : [...incomeCategories];
+    return base.filter((c) => !isUncategorizedCategory(c));
+  }, [bankLookupCategories.incomeCategories, incomeCategories]);
 
   const effectiveBankLinks = useMemo(() => {
     const allBankEntries: BankLedgerEntry[] = [
@@ -1592,8 +1723,13 @@ export default function App() {
         tx,
       })),
     ];
-    return buildEffectiveReconLinks(reconLinks, allBankEntries, expenseRecords);
-  }, [reconLinks, sheetTransactionsByAccount, expenseRecords]);
+    return buildEffectiveReconLinks(
+      reconLinks,
+      allBankEntries,
+      expenseRecords,
+      incomeRecords
+    );
+  }, [reconLinks, sheetTransactionsByAccount, expenseRecords, incomeRecords]);
 
   const bankAllocMap = useMemo(
     () =>
@@ -1607,6 +1743,11 @@ export default function App() {
   const modalExpenseAllocMap = useMemo(
     () => computeExpenseAllocationMap(expenseRecords, effectiveBankLinks),
     [expenseRecords, effectiveBankLinks]
+  );
+
+  const modalIncomeAllocMap = useMemo(
+    () => computeIncomeAllocationMap(incomeRecords, effectiveBankLinks),
+    [incomeRecords, effectiveBankLinks]
   );
 
   const liveEditingBankTx = useMemo(() => {
@@ -2198,6 +2339,17 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setActiveModule('income')}
+                  className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
+                    activeModule === 'income'
+                      ? 'text-slate-900 underline underline-offset-4'
+                      : ''
+                  }`}
+                >
+                  Income Ledger
+                </button>
+                <button
+                  type="button"
                   onClick={() => setActiveModule('checks')}
                   className={`transition-colors whitespace-nowrap shrink-0 hover:text-slate-900 ${
                     activeModule === 'checks'
@@ -2285,11 +2437,29 @@ export default function App() {
           isLoggingIn={isLoggingIn}
           onSignIn={handleSignIn}
           onAuthExpired={handleAuthExpired}
-          onOpenReconcile={() => setReconcileModalOpen(true)}
+          onOpenReconcile={() => {
+            setReconcileInitialLedger('Expense');
+            setReconcileModalOpen(true);
+          }}
           refreshNonce={expenseRefreshNonce}
           externalStatusMessage={reconcileMessage}
           onDismissExternalStatus={() => setReconcileMessage(null)}
           onExpenseMutated={() => void syncLinkedPairsAcrossSheets()}
+        />
+      ) : activeModule === 'income' ? (
+        <IncomeModule
+          needsAuth={needsAuth}
+          isLoggingIn={isLoggingIn}
+          onSignIn={handleSignIn}
+          onAuthExpired={handleAuthExpired}
+          onOpenReconcile={() => {
+            setReconcileInitialLedger('Income');
+            setReconcileModalOpen(true);
+          }}
+          refreshNonce={expenseRefreshNonce}
+          externalStatusMessage={reconcileMessage}
+          onDismissExternalStatus={() => setReconcileMessage(null)}
+          onIncomeMutated={() => void syncLinkedPairsAcrossSheets()}
         />
       ) : activeModule === 'checks' ? (
         <CheckModule
@@ -3696,6 +3866,8 @@ export default function App() {
             }
             allExpenseRecords={expenseRecords}
             expenseAllocMap={modalExpenseAllocMap}
+            allIncomeRecords={incomeRecords}
+            incomeAllocMap={modalIncomeAllocMap}
             isLoadingPartnerRecords={isLoadingModalExpenses}
             isMutatingLink={isMutatingBankLink}
             onClose={() => {
@@ -3703,12 +3875,14 @@ export default function App() {
             }}
             onSave={handleSaveBankTransactionEdit}
             onAddLink={handleAddBankModalLink}
+            onAddIncomeLink={handleAddBankIncomeLink}
             onUnlink={handleUnlinkBankModalLink}
           />
 
           <ReconcileModal
             isOpen={reconcileModalOpen}
             activeBankTab={account}
+            initialLedgerType={reconcileInitialLedger}
             onClose={() => setReconcileModalOpen(false)}
             onAuthExpired={handleAuthExpired}
             onReconciled={handleReconcileComplete}

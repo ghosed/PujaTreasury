@@ -266,8 +266,10 @@ export function parseBudgetTab(
       (h) =>
         (h === 'category' ||
           h === 'expensecategory' ||
+          h === 'incomecategory' ||
           h === 'categories' ||
           h === 'expensecategories' ||
+          h === 'incomecategories' ||
           h.includes('category')) &&
         !h.includes('subcat') &&
         !h.includes('subcategory')
@@ -278,6 +280,7 @@ export function parseBudgetTab(
         h === 'budget' ||
         h === 'budgetamount' ||
         h === 'budgetusd' ||
+        h === 'incomebudget' ||
         h === 'allocatedbudget' ||
         h === 'plannedbudget' ||
         h === 'annualbudget' ||
@@ -290,9 +293,13 @@ export function parseBudgetTab(
             h === 'amount' ||
             h === 'allocated' ||
             h === 'planned' ||
+            h === 'target' ||
+            h === 'projected' ||
+            h === 'expected' ||
             h === 'limit') &&
           !h.includes('actual') &&
           !h.includes('spent') &&
+          !h.includes('received') &&
           !h.includes('variance') &&
           !h.includes('diff') &&
           !h.includes('over') &&

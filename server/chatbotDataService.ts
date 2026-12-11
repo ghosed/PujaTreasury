@@ -4,6 +4,10 @@ import {
   fetchExpenseWorkspace,
 } from '../src/services/expenseSheets.ts';
 import {
+  INCOME_SPREADSHEET_ID,
+  fetchIncomeWorkspace,
+} from '../src/services/incomeSheets.ts';
+import {
   fetchSheetLedger,
   TARGET_SPREADSHEET_ID,
 } from '../src/services/googleSheets.ts';
@@ -35,8 +39,15 @@ export async function fetchServerChatbotData(options?: {
 
   const accessToken = await getServiceAccountAccessToken();
 
-  const [expWorkspace, pujaBank, regularBank] = await Promise.all([
+  const [expWorkspace, incomeWorkspace, pujaBank, regularBank] = await Promise.all([
     fetchExpenseWorkspace(accessToken, EXPENSE_SPREADSHEET_ID),
+    fetchIncomeWorkspace(accessToken, INCOME_SPREADSHEET_ID).catch((err) => {
+      console.warn(
+        '[chatbotDataService] Income_Ledger fetch skipped:',
+        err instanceof Error ? err.message : err
+      );
+      return null;
+    }),
     fetchSheetLedger(accessToken, TARGET_SPREADSHEET_ID, 'Puja'),
     fetchSheetLedger(accessToken, TARGET_SPREADSHEET_ID, 'Regular'),
   ]);
@@ -45,6 +56,15 @@ export async function fetchServerChatbotData(options?: {
     records: expWorkspace.records,
     lookups: expWorkspace.lookups,
     budgets: expWorkspace.budgets ?? [],
+    incomeRecords: incomeWorkspace?.records ?? [],
+    incomeLookups: incomeWorkspace?.lookups ?? {
+      categories: [],
+      statuses: [],
+      pujas: [],
+      paymentModes: [],
+      catSubcatMap: {},
+    },
+    incomeBudgets: incomeWorkspace?.budgets ?? [],
     bankPujaTransactions: pujaBank.transactions,
     bankRegularTransactions: regularBank.transactions,
     loadedAt: new Date().toISOString(),

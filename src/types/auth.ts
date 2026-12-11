@@ -1,4 +1,5 @@
 import type { CategoryBudgetRecord, ExpenseLookups, ExpenseRecord } from './expense.ts';
+import type { IncomeLookups, IncomeRecord } from './income.ts';
 import type { NormalizedTransaction } from './statement.ts';
 
 export type UserRole = 'Admin' | 'Viewer';
@@ -38,6 +39,9 @@ export interface ChatbotServerDataResponse {
   records: ExpenseRecord[];
   lookups: ExpenseLookups;
   budgets: CategoryBudgetRecord[];
+  incomeRecords?: IncomeRecord[];
+  incomeLookups?: IncomeLookups;
+  incomeBudgets?: CategoryBudgetRecord[];
   bankPujaTransactions: NormalizedTransaction[];
   bankRegularTransactions: NormalizedTransaction[];
   loadedAt: string;

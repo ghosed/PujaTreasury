@@ -1,4 +1,5 @@
 import { ExpenseRecord } from '../types/expense';
+import { IncomeRecord } from '../types/income';
 import { ReconLink } from '../types/reconciliation';
 import { AccountType, NormalizedTransaction } from '../types/statement';
 import {
@@ -7,10 +8,12 @@ import {
   computeBankAllocationMap,
   computeDerivedLedgerSyncPatches,
   computeExpenseAllocationMap,
+  computeIncomeAllocationMap,
   expenseRecordKey,
   formatBankReconSource,
   formatIdList,
   fromCents,
+  incomeRecordKey,
   MULTIPLE_CATEGORY_LABEL,
   parseIdList,
   RECON_PENNY_TOLERANCE_CENTS,
@@ -569,6 +572,484 @@ export function findExpenseMatches(
   };
 }
 
+export interface IncomeReconciliationMatch {
+  matchKey: string;
+  bankTab: AccountType;
+  bankTx: NormalizedTransaction;
+  income: IncomeRecord;
+  dateDiffDays: number;
+  score: number;
+  reason: string;
+  needsBankTargetIdUpdate: boolean;
+  needsBankIsReconUpdate: boolean;
+  needsBankCategoryUpdate: boolean;
+  needsIncomeReconSourceUpdate?: boolean;
+  needsIncomeReconIdUpdate: boolean;
+  needsIncomeIsReconUpdate: boolean;
+  needsBankUpdate: boolean;
+  needsIncomeUpdate: boolean;
+  matchedAmount?: number;
+  resultingBankTargetId?: string;
+  resultingBankIsRecon?: 'Yes' | 'No';
+  resultingBankCategory?: string;
+  resultingIncomeReconSource?: string;
+  resultingIncomeReconId?: string;
+  resultingIncomeIsRecon?: 'Yes' | 'No';
+}
+
+export interface IncomeReconciliationAnalysis {
+  bankIncomeCount: number;
+  incomeLedgerCount: number;
+  alreadyReconciledCount: number;
+  matches: IncomeReconciliationMatch[];
+  unmatchedBankCount: number;
+  unmatchedBankAmount: number;
+  unmatchedIncomeCount: number;
+  unmatchedIncomeAmount: number;
+}
+
+function scoreIncomeCandidate(
+  bankEntry: BankLedgerEntry,
+  income: IncomeRecord,
+  dateDiffDays: number,
+  ignoreDate: boolean,
+  isRemainingBalanceMatch: boolean
+): { score: number; reason: string } {
+  const { tab, tx } = bankEntry;
+  let score = ignoreDate ? 100 : 100 - dateDiffDays * 10;
+  const reasons: string[] = [];
+
+  if (isRemainingBalanceMatch) {
+    reasons.push(
+      dateDiffDays === 0
+        ? 'Remaining balance · Same date'
+        : `Remaining balance (±${dateDiffDays}d)`
+    );
+  } else if (ignoreDate) {
+    reasons.push(
+      dateDiffDays === 0 ? 'Exact amount · Same date' : `Exact amount (${dateDiffDays}d apart)`
+    );
+  } else if (dateDiffDays === 0) {
+    reasons.push('Exact date & amount');
+  } else {
+    reasons.push(`Exact amount (±${dateDiffDays}d)`);
+  }
+
+  const ref = tx.referenceNumber.trim().toLowerCase();
+  const incHaystack =
+    `${income.description} ${income.paymentMode} ${income.category} ${income.subCategory} ${income.notes}`.toLowerCase();
+  if (ref.length >= 3 && incHaystack.includes(ref)) {
+    score += 60;
+    reasons.push(`Ref #${tx.referenceNumber}`);
+  }
+
+  const srcLower = tx.source.toLowerCase();
+  const modeLower = income.paymentMode.toLowerCase();
+  const descLower = income.description.toLowerCase();
+
+  if (
+    (srcLower === 'check' && modeLower.includes('check')) ||
+    (srcLower === 'zelle' && (modeLower.includes('zelle') || descLower.includes('zelle'))) ||
+    (srcLower === 'cash' && modeLower.includes('cash')) ||
+    (srcLower === 'stripe' && (modeLower.includes('stripe') || descLower.includes('stripe'))) ||
+    (srcLower === 'sumup' && (modeLower.includes('sumup') || descLower.includes('sumup'))) ||
+    (srcLower === 'deposit' && (modeLower.includes('deposit') || modeLower.includes('check') || modeLower.includes('cash'))) ||
+    (srcLower === 'wt' && (modeLower.includes('wire') || descLower.includes('wire')))
+  ) {
+    score += 25;
+    reasons.push(`${tx.source} mode`);
+  }
+
+  const pujaLower = income.puja.trim().toLowerCase();
+  if (tab === 'Puja' && pujaLower && pujaLower !== 'regular' && pujaLower !== 'none') {
+    score += 15;
+  } else if (tab === 'Regular' && (!pujaLower || pujaLower === 'regular' || pujaLower === 'none')) {
+    score += 10;
+  }
+
+  const bankTokens = extractTokens(`${tx.description} ${tx.source} ${tx.notes ?? ''}`);
+  const incTokens = extractTokens(
+    `${income.description} ${income.category} ${income.subCategory} ${income.notes}`
+  );
+  let shared = 0;
+  for (const tok of bankTokens) {
+    if (incTokens.has(tok)) shared++;
+  }
+  if (shared > 0) {
+    score += Math.min(shared * 10, 40);
+    reasons.push(`${shared} keyword match${shared === 1 ? '' : 'es'}`);
+  }
+
+  return { score, reason: reasons.join(' · ') };
+}
+
+export function findIncomeMatches(
+  bankEntries: BankLedgerEntry[],
+  incomes: IncomeRecord[],
+  dateToleranceDays: number | null = 0,
+  reconLinks: ReconLink[] = []
+): IncomeReconciliationAnalysis {
+  const validBankIncomes = bankEntries.filter(
+    ({ tx }) =>
+      tx.transactionType === 'Income' &&
+      tx.reviewStatus !== 'discarded' &&
+      typeof tx.sheetRowNumber === 'number' &&
+      tx.sheetRowNumber >= 1 &&
+      Math.abs(tx.amountCents) > 0
+  );
+
+  const validIncomes = incomes.filter(
+    (inc) =>
+      typeof inc.sheetRowNumber === 'number' &&
+      inc.sheetRowNumber >= 1 &&
+      Math.round(Math.abs(inc.amount) * 100) > 0
+  );
+
+  const effectiveLinks = buildEffectiveReconLinks(
+    reconLinks,
+    validBankIncomes,
+    [],
+    validIncomes
+  );
+
+  const bankAllocMap = computeBankAllocationMap(validBankIncomes, effectiveLinks);
+  const incAllocMap = computeIncomeAllocationMap(validIncomes, effectiveLinks);
+
+  const bankById = new Map<string, BankLedgerEntry>();
+  for (const entry of validBankIncomes) {
+    const idNorm = entry.tx.uniqueId.trim().toLowerCase();
+    if (idNorm && !bankById.has(idNorm)) bankById.set(idNorm, entry);
+  }
+
+  const incById = new Map<string, IncomeRecord>();
+  for (const inc of validIncomes) {
+    const idNorm = inc.incId.trim().toLowerCase();
+    if (idNorm && !incById.has(idNorm)) incById.set(idNorm, inc);
+  }
+
+  const matches: IncomeReconciliationMatch[] = [];
+  let alreadyReconciledCount = 0;
+  const seenMatchKeys = new Set<string>();
+
+  // Pass 0: Already-linked pairs needing backfill
+  for (const link of effectiveLinks) {
+    if (link.targetType !== 'Income') continue;
+    const bankEntry = bankById.get(link.bankUniqueId.trim().toLowerCase());
+    const matchedInc = incById.get(link.targetId.trim().toLowerCase());
+    if (!bankEntry || !matchedInc) continue;
+
+    const bk = bankEntryKey(bankEntry);
+    const ik = incomeRecordKey(matchedInc);
+    const matchKey = `${bk}<->${ik}`;
+    if (seenMatchKeys.has(matchKey)) continue;
+    seenMatchKeys.add(matchKey);
+
+    const bankSummary = bankAllocMap.get(bk);
+    const incSummary = incAllocMap.get(ik);
+    if (!bankSummary || !incSummary) continue;
+
+    const expectedBankTargetId = formatIdList(bankSummary.partnerIds);
+    const currentBankTargetId = formatIdList(parseIdList(bankEntry.tx.targetId));
+    const needsBankTargetIdUpdate =
+      currentBankTargetId.toLowerCase() !== expectedBankTargetId.toLowerCase();
+
+    const expectedBankIsRecon = bankSummary.derivedIsRecon;
+    const needsBankIsReconUpdate = (bankEntry.tx.isRecon ?? 'No') !== expectedBankIsRecon;
+
+    const expectedBankCategory = bankSummary.derivedCategory ?? '';
+    const needsBankCategoryUpdate =
+      Boolean(expectedBankCategory) &&
+      (bankEntry.tx.category ?? '').trim() !== expectedBankCategory;
+
+    const expectedIncReconSource = incSummary.derivedReconSource ?? '';
+    const needsIncomeReconSourceUpdate =
+      Boolean(expectedIncReconSource) &&
+      matchedInc.reconSource.trim() !== expectedIncReconSource;
+
+    const expectedIncReconId = formatIdList(incSummary.partnerIds);
+    const currentIncReconId = formatIdList(parseIdList(matchedInc.reconSourceId));
+    const needsIncomeReconIdUpdate =
+      currentIncReconId.toLowerCase() !== expectedIncReconId.toLowerCase();
+
+    const expectedIncIsRecon = incSummary.derivedIsRecon;
+    const needsIncomeIsReconUpdate = matchedInc.isRecon !== expectedIncIsRecon;
+
+    const needsBankUpdate =
+      needsBankTargetIdUpdate || needsBankIsReconUpdate || needsBankCategoryUpdate;
+    const needsIncomeUpdate =
+      needsIncomeReconSourceUpdate || needsIncomeReconIdUpdate || needsIncomeIsReconUpdate;
+
+    if (!needsBankUpdate && !needsIncomeUpdate) {
+      if (bankSummary.status === 'full' || incSummary.status === 'full') {
+        alreadyReconciledCount++;
+      }
+      continue;
+    }
+
+    const bankDays = parseIsoDateToUtcDays(bankEntry.tx.date);
+    const incDays = parseIsoDateToUtcDays(matchedInc.date);
+    const diff =
+      bankDays !== null && incDays !== null ? Math.abs(bankDays - incDays) : 0;
+
+    const reasonParts: string[] = [];
+    if (needsBankTargetIdUpdate && !needsIncomeReconIdUpdate) {
+      reasonParts.push('Recon Source_ID linked · Backfill Target ID');
+    } else if (!needsBankTargetIdUpdate && needsIncomeReconIdUpdate) {
+      reasonParts.push('Target ID linked · Backfill Recon Source_ID');
+    } else {
+      reasonParts.push('Linked pair');
+    }
+    if (needsIncomeReconSourceUpdate) {
+      reasonParts.push(`Set Recon Source "${expectedIncReconSource}"`);
+    }
+    if (needsBankIsReconUpdate || needsIncomeIsReconUpdate) {
+      reasonParts.push('Sync Is_Recon');
+    }
+    if (needsBankCategoryUpdate) {
+      reasonParts.push(`Set Category "${expectedBankCategory}"`);
+    }
+
+    matches.push({
+      matchKey,
+      bankTab: bankEntry.tab,
+      bankTx: bankEntry.tx,
+      income: matchedInc,
+      dateDiffDays: diff,
+      score: 1000,
+      reason: reasonParts.join(' · '),
+      needsBankTargetIdUpdate,
+      needsBankIsReconUpdate,
+      needsBankCategoryUpdate,
+      needsIncomeReconSourceUpdate,
+      needsIncomeReconIdUpdate,
+      needsIncomeIsReconUpdate,
+      needsBankUpdate,
+      needsIncomeUpdate,
+      matchedAmount: link.allocatedAmount,
+      resultingBankTargetId: expectedBankTargetId,
+      resultingBankIsRecon: expectedBankIsRecon,
+      resultingBankCategory: expectedBankCategory || undefined,
+      resultingIncomeReconSource: expectedIncReconSource || undefined,
+      resultingIncomeReconId: expectedIncReconId,
+      resultingIncomeIsRecon: expectedIncIsRecon,
+    });
+  }
+
+  // Pass 1: Match remaining unallocated Bank Income vs Income_Ledger records
+  const eligibleBank = validBankIncomes.filter((entry) => {
+    const summary = bankAllocMap.get(bankEntryKey(entry));
+    return summary && summary.remainingCents > RECON_PENNY_TOLERANCE_CENTS;
+  });
+
+  const eligibleIncomes = validIncomes.filter((inc) => {
+    const summary = incAllocMap.get(incomeRecordKey(inc));
+    return summary && summary.remainingCents > RECON_PENNY_TOLERANCE_CENTS;
+  });
+
+  const incomesByRemainingCents = new Map<number, IncomeRecord[]>();
+  for (const inc of eligibleIncomes) {
+    const summary = incAllocMap.get(incomeRecordKey(inc));
+    if (!summary) continue;
+    const cents = summary.remainingCents;
+    const arr = incomesByRemainingCents.get(cents) ?? [];
+    arr.push(inc);
+    incomesByRemainingCents.set(cents, arr);
+  }
+
+  interface ScoredIncomePair {
+    bankEntry: BankLedgerEntry;
+    income: IncomeRecord;
+    dateDiffDays: number;
+    score: number;
+    reason: string;
+    matchedCents: number;
+  }
+
+  const candidatePairs: ScoredIncomePair[] = [];
+
+  for (const bankEntry of eligibleBank) {
+    const bankSummary = bankAllocMap.get(bankEntryKey(bankEntry));
+    if (!bankSummary) continue;
+    const bankRemCents = bankSummary.remainingCents;
+
+    const candidateIncs: IncomeRecord[] = [];
+    for (
+      let delta = -RECON_PENNY_TOLERANCE_CENTS;
+      delta <= RECON_PENNY_TOLERANCE_CENTS;
+      delta++
+    ) {
+      const bucket = incomesByRemainingCents.get(bankRemCents + delta);
+      if (bucket) {
+        for (const inc of bucket) candidateIncs.push(inc);
+      }
+    }
+    if (candidateIncs.length === 0) continue;
+
+    const bankDays = parseIsoDateToUtcDays(bankEntry.tx.date);
+    const ignoreDate = dateToleranceDays === null;
+
+    for (const inc of candidateIncs) {
+      const bk = bankEntryKey(bankEntry);
+      const ik = incomeRecordKey(inc);
+      if (seenMatchKeys.has(`${bk}<->${ik}`)) continue;
+
+      let dateDiffDays = 0;
+      const incDays = bankDays !== null ? parseIsoDateToUtcDays(inc.date) : null;
+
+      if (bankDays !== null && incDays !== null) {
+        dateDiffDays = Math.abs(bankDays - incDays);
+      } else if (!ignoreDate && bankEntry.tx.date.trim() !== inc.date.trim()) {
+        continue;
+      }
+
+      if (dateToleranceDays !== null && dateDiffDays > dateToleranceDays) continue;
+
+      const incSummary = incAllocMap.get(ik);
+      const isRemainingMatch =
+        bankSummary.links.length > 0 || (incSummary?.links.length ?? 0) > 0;
+      const { score, reason } = scoreIncomeCandidate(
+        bankEntry,
+        inc,
+        dateDiffDays,
+        ignoreDate,
+        isRemainingMatch
+      );
+      candidatePairs.push({
+        bankEntry,
+        income: inc,
+        dateDiffDays,
+        score,
+        reason,
+        matchedCents: bankRemCents,
+      });
+    }
+  }
+
+  candidatePairs.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.dateDiffDays !== b.dateDiffDays) return a.dateDiffDays - b.dateDiffDays;
+    return b.bankEntry.tx.date.localeCompare(a.bankEntry.tx.date);
+  });
+
+  const claimedBankKeys = new Set<string>();
+  const claimedIncKeys = new Set<string>();
+
+  for (const pair of candidatePairs) {
+    const bk = bankEntryKey(pair.bankEntry);
+    const ik = incomeRecordKey(pair.income);
+    if (claimedBankKeys.has(bk) || claimedIncKeys.has(ik)) continue;
+
+    const bankSummary = bankAllocMap.get(bk);
+    const incSummary = incAllocMap.get(ik);
+    if (!bankSummary || !incSummary) continue;
+
+    claimedBankKeys.add(bk);
+    claimedIncKeys.add(ik);
+    seenMatchKeys.add(`${bk}<->${ik}`);
+
+    const resultingBankTargetId = formatIdList([
+      ...bankSummary.partnerIds,
+      pair.income.incId,
+    ]);
+    const incCat = pair.income.category.trim();
+    const combinedCategories = Array.from(
+      new Set(
+        [...bankSummary.distinctCategories, incCat]
+          .map((c) => c.trim())
+          .filter(Boolean)
+      )
+    );
+    const resultingBankCategory =
+      combinedCategories.length === 0
+        ? ''
+        : combinedCategories.length === 1
+          ? combinedCategories[0]
+          : MULTIPLE_CATEGORY_LABEL;
+
+    const needsBankCategoryUpdate =
+      Boolean(resultingBankCategory) &&
+      (pair.bankEntry.tx.category ?? '').trim() !== resultingBankCategory;
+    const needsBankIsReconUpdate = pair.bankEntry.tx.isRecon !== 'Yes';
+
+    const resultingIncomeReconSource = formatBankReconSource([
+      ...incSummary.links.map((l) => l.bankTab),
+      pair.bankEntry.tab,
+    ]);
+    const needsIncomeReconSourceUpdate =
+      pair.income.reconSource.trim() !== resultingIncomeReconSource;
+
+    const resultingIncomeReconId = formatIdList([
+      ...incSummary.partnerIds,
+      pair.bankEntry.tx.uniqueId,
+    ]);
+    const needsIncomeIsReconUpdate = pair.income.isRecon !== 'Yes';
+
+    matches.push({
+      matchKey: `${bk}<->${ik}`,
+      bankTab: pair.bankEntry.tab,
+      bankTx: pair.bankEntry.tx,
+      income: pair.income,
+      dateDiffDays: pair.dateDiffDays,
+      score: pair.score,
+      reason: pair.reason,
+      needsBankTargetIdUpdate: true,
+      needsBankIsReconUpdate,
+      needsBankCategoryUpdate,
+      needsIncomeReconSourceUpdate,
+      needsIncomeReconIdUpdate: true,
+      needsIncomeIsReconUpdate,
+      needsBankUpdate: true,
+      needsIncomeUpdate: true,
+      matchedAmount: fromCents(pair.matchedCents),
+      resultingBankTargetId,
+      resultingBankIsRecon: 'Yes',
+      resultingBankCategory: resultingBankCategory || undefined,
+      resultingIncomeReconSource,
+      resultingIncomeReconId,
+      resultingIncomeIsRecon: 'Yes',
+    });
+  }
+
+  matches.sort((a, b) => b.bankTx.date.localeCompare(a.bankTx.date));
+
+  let unmatchedBankCount = 0;
+  let unmatchedBankCents = 0;
+  for (const entry of validBankIncomes) {
+    const bk = bankEntryKey(entry);
+    if (claimedBankKeys.has(bk)) continue;
+    const summary = bankAllocMap.get(bk);
+    const rem = summary ? summary.remainingCents : Math.abs(entry.tx.amountCents);
+    if (rem > RECON_PENNY_TOLERANCE_CENTS) {
+      unmatchedBankCount++;
+      unmatchedBankCents += rem;
+    }
+  }
+
+  let unmatchedIncomeCount = 0;
+  let unmatchedIncomeCents = 0;
+  for (const inc of validIncomes) {
+    const ik = incomeRecordKey(inc);
+    if (claimedIncKeys.has(ik)) continue;
+    const summary = incAllocMap.get(ik);
+    const rem = summary ? summary.remainingCents : toCents(Math.abs(inc.amount));
+    if (rem > RECON_PENNY_TOLERANCE_CENTS) {
+      unmatchedIncomeCount++;
+      unmatchedIncomeCents += rem;
+    }
+  }
+
+  return {
+    bankIncomeCount: validBankIncomes.length,
+    incomeLedgerCount: validIncomes.length,
+    alreadyReconciledCount,
+    matches,
+    unmatchedBankCount,
+    unmatchedBankAmount: fromCents(unmatchedBankCents),
+    unmatchedIncomeCount,
+    unmatchedIncomeAmount: fromCents(unmatchedIncomeCents),
+  };
+}
+
 export interface LinkedBankFieldPatch {
   sheetRowNumber: number;
   targetId?: string;
@@ -583,16 +1064,25 @@ export interface LinkedExpenseFieldPatch {
   isRecon?: 'Yes' | 'No';
 }
 
+export interface LinkedIncomeFieldPatch {
+  sheetRowNumber: number;
+  reconSource?: string;
+  reconSourceId?: string;
+  isRecon?: 'Yes' | 'No';
+}
+
 export interface LinkedSyncPlan {
   linkedPairCount: number;
   bankUpdatesByTab: Record<AccountType, LinkedBankFieldPatch[]>;
   expenseUpdates: LinkedExpenseFieldPatch[];
+  incomeUpdates: LinkedIncomeFieldPatch[];
 }
 
 export function findLinkedSyncUpdates(
   bankEntries: BankLedgerEntry[],
   expenses: ExpenseRecord[],
-  reconLinks: ReconLink[] = []
+  reconLinks: ReconLink[] = [],
+  incomes: IncomeRecord[] = []
 ): LinkedSyncPlan {
   const sheetBanks = bankEntries.filter(
     ({ tx }) =>
@@ -603,22 +1093,28 @@ export function findLinkedSyncUpdates(
   const sheetExpenses = expenses.filter(
     (exp) => typeof exp.sheetRowNumber === 'number' && exp.sheetRowNumber >= 1
   );
+  const sheetIncomes = incomes.filter(
+    (inc) => typeof inc.sheetRowNumber === 'number' && inc.sheetRowNumber >= 1
+  );
 
   const effectiveLinks = buildEffectiveReconLinks(
     reconLinks,
     sheetBanks,
-    sheetExpenses
+    sheetExpenses,
+    sheetIncomes
   );
 
-  const { bankUpdatesByTab, expenseUpdates } = computeDerivedLedgerSyncPatches(
+  const { bankUpdatesByTab, expenseUpdates, incomeUpdates } = computeDerivedLedgerSyncPatches(
     effectiveLinks,
     sheetBanks,
-    sheetExpenses
+    sheetExpenses,
+    { incomes: sheetIncomes }
   );
 
   return {
     linkedPairCount: effectiveLinks.length,
     bankUpdatesByTab,
     expenseUpdates,
+    incomeUpdates,
   };
 }

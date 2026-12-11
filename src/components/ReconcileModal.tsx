@@ -29,6 +29,13 @@ import {
   fetchExpenseWorkspace,
   LoadedExpenseWorkspace,
 } from '../services/expenseSheets';
+import {
+  batchUpdateIncomeReconIds,
+  fetchIncomeWorkspace,
+  INCOME_SPREADSHEET_ID,
+  IncomeReconUpdate,
+  LoadedIncomeWorkspace,
+} from '../services/incomeSheets';
 import { NewReconLinkInput, ReconLink } from '../types/reconciliation';
 import { appendReconLinks, fetchReconLinks } from '../services/reconLinksSheets';
 import { executeAddReconLinks } from '../services/reconCommits';
@@ -37,36 +44,49 @@ import {
   buildEffectiveReconLinks,
   computeBankAllocationMap,
   computeExpenseAllocationMap,
+  computeIncomeAllocationMap,
   expenseRecordKey,
   formatBankReconSource,
   fromCents,
+  incomeRecordKey,
   parseExactAmountQueryCents,
   RECON_PENNY_TOLERANCE_CENTS,
   reconPairKey,
   toCents,
   validateNewReconLinks,
 } from '../utils/reconAllocations';
-import { buildFifoAllocationProposals } from '../utils/reconMutations';
+import {
+  buildFifoAllocationProposals,
+  buildIncomeFifoAllocationProposals,
+} from '../utils/reconMutations';
 import {
   BankLedgerEntry,
   findExpenseMatches,
+  findIncomeMatches,
+  IncomeReconciliationMatch,
   ReconciliationMatch,
 } from '../utils/reconciler';
 
 type ScopeOption = 'both' | 'Puja' | 'Regular';
 type ModalTab = 'auto' | 'workbench';
+export type ReconcileLedgerType = 'Expense' | 'Income';
 
 interface EditableProposal {
   pairKey: string;
   bankEntry: BankLedgerEntry;
-  expense: LoadedExpenseWorkspace['records'][number];
+  targetType: ReconcileLedgerType;
+  targetId: string;
+  targetDescription: string;
+  targetCategory: string;
   amountStr: string;
   notes: string;
 }
 
 export interface ReconcileCompleteSummary {
+  ledgerType?: ReconcileLedgerType;
   bankUpdatedCount: number;
   expenseUpdatedCount: number;
+  incomeUpdatedCount?: number;
   linksAppendedCount?: number;
   updatedTabs: AccountType[];
 }
@@ -74,6 +94,7 @@ export interface ReconcileCompleteSummary {
 interface ReconcileModalProps {
   isOpen: boolean;
   activeBankTab: AccountType;
+  initialLedgerType?: ReconcileLedgerType;
   onClose: () => void;
   onAuthExpired: () => void;
   onReconciled: (summary: ReconcileCompleteSummary) => Promise<void> | void;
@@ -89,10 +110,12 @@ function formatUsd(val: number): string {
 export const ReconcileModal: React.FC<ReconcileModalProps> = ({
   isOpen,
   activeBankTab,
+  initialLedgerType = 'Expense',
   onClose,
   onAuthExpired,
   onReconciled,
 }) => {
+  const [ledgerType, setLedgerType] = useState<ReconcileLedgerType>(initialLedgerType);
   const [activeTab, setActiveTab] = useState<ModalTab>('auto');
   const [scope, setScope] = useState<ScopeOption>('both');
   const [dateToleranceDays, setDateToleranceDays] = useState<number | null>(0);
@@ -104,22 +127,23 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
     null
   );
   const [expenseWorkspace, setExpenseWorkspace] = useState<LoadedExpenseWorkspace | null>(null);
+  const [incomeWorkspace, setIncomeWorkspace] = useState<LoadedIncomeWorkspace | null>(null);
   const [reconLinks, setReconLinks] = useState<ReconLink[]>([]);
   const [deselectedKeys, setDeselectedKeys] = useState<Set<string>>(new Set());
 
   // Multi-Link Workbench state
   const [bankSearch, setBankSearch] = useState('');
-  const [expenseSearch, setExpenseSearch] = useState('');
+  const [targetSearch, setTargetSearch] = useState('');
   const [selectedBankKeys, setSelectedBankKeys] = useState<Set<string>>(new Set());
-  const [selectedExpKeys, setSelectedExpKeys] = useState<Set<string>>(new Set());
+  const [selectedTargetKeys, setSelectedTargetKeys] = useState<Set<string>>(new Set());
   const [proposals, setProposals] = useState<EditableProposal[]>([]);
 
   const resetWorkbenchSelections = useCallback(() => {
     setSelectedBankKeys(new Set());
-    setSelectedExpKeys(new Set());
+    setSelectedTargetKeys(new Set());
     setProposals([]);
     setBankSearch('');
-    setExpenseSearch('');
+    setTargetSearch('');
   }, []);
 
   const loadComparisonData = useCallback(async () => {
@@ -134,18 +158,20 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
     setErrorMsg(null);
     setDeselectedKeys(new Set());
     setSelectedBankKeys(new Set());
-    setSelectedExpKeys(new Set());
+    setSelectedTargetKeys(new Set());
     setProposals([]);
 
     try {
-      const [pujaLedger, regularLedger, expWs, loadedLinks] = await Promise.all([
+      const [pujaLedger, regularLedger, expWs, incWs, loadedLinks] = await Promise.all([
         fetchSheetLedger(token, TARGET_SPREADSHEET_ID, 'Puja'),
         fetchSheetLedger(token, TARGET_SPREADSHEET_ID, 'Regular'),
         fetchExpenseWorkspace(token, EXPENSE_SPREADSHEET_ID),
+        fetchIncomeWorkspace(token, INCOME_SPREADSHEET_ID).catch(() => null),
         fetchReconLinks(token, TARGET_SPREADSHEET_ID).catch(() => null),
       ]);
       setBankLedgers({ Puja: pujaLedger, Regular: regularLedger });
       setExpenseWorkspace(expWs);
+      setIncomeWorkspace(incWs);
       setReconLinks(loadedLinks?.links ?? []);
     } catch (err) {
       if (err instanceof SheetsApiError && (err.status === 401 || err.status === 403)) {
@@ -156,7 +182,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
         setErrorMsg(
           err instanceof Error
             ? err.message
-            : 'Unable to load Bank Ledger and Expense Ledger sheets.'
+            : 'Unable to load Bank Ledger, Expense Ledger, and Income Ledger sheets.'
         );
       }
     } finally {
@@ -166,6 +192,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      setLedgerType(initialLedgerType);
       void loadComparisonData();
     } else {
       setErrorMsg(null);
@@ -173,7 +200,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
       resetWorkbenchSelections();
       setActiveTab('auto');
     }
-  }, [isOpen, loadComparisonData, resetWorkbenchSelections]);
+  }, [isOpen, initialLedgerType, loadComparisonData, resetWorkbenchSelections]);
 
   const allBankEntries = useMemo<BankLedgerEntry[]>(() => {
     if (!bankLedgers) return [];
@@ -203,7 +230,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
     return entries;
   }, [bankLedgers, scope]);
 
-  const analysis = useMemo(() => {
+  const expenseAnalysis = useMemo(() => {
     if (!bankLedgers || !expenseWorkspace) return null;
     return findExpenseMatches(
       scopedBankEntries,
@@ -213,14 +240,24 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
     );
   }, [bankLedgers, expenseWorkspace, scopedBankEntries, dateToleranceDays, reconLinks]);
 
+  const incomeAnalysis = useMemo(() => {
+    if (!bankLedgers || !incomeWorkspace) return null;
+    return findIncomeMatches(
+      scopedBankEntries,
+      incomeWorkspace.records,
+      dateToleranceDays,
+      reconLinks
+    );
+  }, [bankLedgers, incomeWorkspace, scopedBankEntries, dateToleranceDays, reconLinks]);
+
   const effectiveLinks = useMemo(() => {
-    if (!expenseWorkspace) return reconLinks;
     return buildEffectiveReconLinks(
       reconLinks,
       allBankEntries,
-      expenseWorkspace.records
+      expenseWorkspace?.records ?? [],
+      incomeWorkspace?.records ?? []
     );
-  }, [reconLinks, allBankEntries, expenseWorkspace]);
+  }, [reconLinks, allBankEntries, expenseWorkspace, incomeWorkspace]);
 
   const bankAllocMap = useMemo(
     () => computeBankAllocationMap(allBankEntries, effectiveLinks),
@@ -232,10 +269,28 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
     [expenseWorkspace, effectiveLinks]
   );
 
-  const selectedMatches = useMemo<ReconciliationMatch[]>(() => {
-    if (!analysis) return [];
-    return analysis.matches.filter((m) => !deselectedKeys.has(m.matchKey));
-  }, [analysis, deselectedKeys]);
+  const incAllocMap = useMemo(
+    () => computeIncomeAllocationMap(incomeWorkspace?.records ?? [], effectiveLinks),
+    [incomeWorkspace, effectiveLinks]
+  );
+
+  const selectedExpenseMatches = useMemo<ReconciliationMatch[]>(() => {
+    if (!expenseAnalysis) return [];
+    return expenseAnalysis.matches.filter((m) => !deselectedKeys.has(m.matchKey));
+  }, [expenseAnalysis, deselectedKeys]);
+
+  const selectedIncomeMatches = useMemo<IncomeReconciliationMatch[]>(() => {
+    if (!incomeAnalysis) return [];
+    return incomeAnalysis.matches.filter((m) => !deselectedKeys.has(m.matchKey));
+  }, [incomeAnalysis, deselectedKeys]);
+
+  const activeMatchesCount =
+    ledgerType === 'Expense'
+      ? (expenseAnalysis?.matches.length ?? 0)
+      : (incomeAnalysis?.matches.length ?? 0);
+
+  const activeSelectedMatchesCount =
+    ledgerType === 'Expense' ? selectedExpenseMatches.length : selectedIncomeMatches.length;
 
   const tabsMissingHeaders = useMemo<Array<{ tab: AccountType; columns: string[] }>>(() => {
     if (!bankLedgers) return [];
@@ -257,11 +312,23 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
   }, [bankLedgers, scope]);
 
   const expenseMissingIsReconHeader = Boolean(
-    expenseWorkspace &&
+    ledgerType === 'Expense' &&
+      expenseWorkspace &&
       expenseWorkspace.meta.ledgerTabExists &&
       !expenseWorkspace.meta.needsHeader &&
       !expenseWorkspace.meta.hasIsReconHeader
   );
+
+  const incomeMissingIsReconHeader = Boolean(
+    ledgerType === 'Income' &&
+      incomeWorkspace &&
+      incomeWorkspace.meta.ledgerTabExists &&
+      !incomeWorkspace.meta.needsHeader &&
+      !incomeWorkspace.meta.hasIsReconHeader
+  );
+
+  const targetMissingIsReconHeader =
+    ledgerType === 'Expense' ? expenseMissingIsReconHeader : incomeMissingIsReconHeader;
 
   // Eligible items for Multi-Link Workbench
   const workbenchBanks = useMemo(() => {
@@ -270,7 +337,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
     return scopedBankEntries
       .filter((entry) => {
         if (
-          entry.tx.transactionType !== 'Expense' ||
+          entry.tx.transactionType !== ledgerType ||
           entry.tx.reviewStatus === 'discarded' ||
           typeof entry.tx.sheetRowNumber !== 'number' ||
           entry.tx.sheetRowNumber < 1
@@ -312,22 +379,81 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
         }
         return b.tx.date.localeCompare(a.tx.date);
       });
-  }, [scopedBankEntries, bankAllocMap, bankSearch]);
+  }, [scopedBankEntries, ledgerType, bankAllocMap, bankSearch]);
 
-  const workbenchExpenses = useMemo(() => {
-    if (!expenseWorkspace) return [];
-    const q = expenseSearch.trim().toLowerCase();
-    const queryAmountCents = parseExactAmountQueryCents(expenseSearch);
-    return expenseWorkspace.records
-      .filter((exp) => {
-        if (typeof exp.sheetRowNumber !== 'number' || exp.sheetRowNumber < 1) {
+  const workbenchTargets = useMemo(() => {
+    const q = targetSearch.trim().toLowerCase();
+    const queryAmountCents = parseExactAmountQueryCents(targetSearch);
+
+    if (ledgerType === 'Expense') {
+      if (!expenseWorkspace) return [];
+      return expenseWorkspace.records
+        .filter((exp) => {
+          if (typeof exp.sheetRowNumber !== 'number' || exp.sheetRowNumber < 1) {
+            return false;
+          }
+          const summary = expAllocMap.get(expenseRecordKey(exp));
+          const rem = summary ? summary.remainingCents : toCents(Math.abs(exp.amount));
+          if (rem <= RECON_PENNY_TOLERANCE_CENTS) return false;
+          if (!q) return true;
+          const fullCents = toCents(Math.abs(exp.amount));
+          if (
+            queryAmountCents !== null &&
+            (rem === queryAmountCents || fullCents === queryAmountCents)
+          ) {
+            return true;
+          }
+          const hay =
+            `${exp.expId} ${exp.date} ${exp.category} ${exp.subCategory} ${exp.description} ${exp.puja} ${exp.paymentMode}`.toLowerCase();
+          return hay.includes(q);
+        })
+        .sort((a, b) => {
+          if (queryAmountCents !== null) {
+            const aRem =
+              expAllocMap.get(expenseRecordKey(a))?.remainingCents ??
+              toCents(Math.abs(a.amount));
+            const bRem =
+              expAllocMap.get(expenseRecordKey(b))?.remainingCents ??
+              toCents(Math.abs(b.amount));
+            const aMatch =
+              aRem === queryAmountCents || toCents(Math.abs(a.amount)) === queryAmountCents
+                ? 1
+                : 0;
+            const bMatch =
+              bRem === queryAmountCents || toCents(Math.abs(b.amount)) === queryAmountCents
+                ? 1
+                : 0;
+            if (bMatch !== aMatch) return bMatch - aMatch;
+          }
+          return b.date.localeCompare(a.date);
+        })
+        .map((exp) => {
+          const key = expenseRecordKey(exp);
+          const summary = expAllocMap.get(key);
+          return {
+            key,
+            id: exp.expId,
+            date: exp.date,
+            category: exp.category,
+            description: exp.description,
+            remainingAmount: summary ? summary.remainingAmount : Math.abs(exp.amount),
+            totalAmount: Math.abs(exp.amount),
+            isPartial: summary?.status === 'partial',
+          };
+        });
+    }
+
+    if (!incomeWorkspace) return [];
+    return incomeWorkspace.records
+      .filter((inc) => {
+        if (typeof inc.sheetRowNumber !== 'number' || inc.sheetRowNumber < 1) {
           return false;
         }
-        const summary = expAllocMap.get(expenseRecordKey(exp));
-        const rem = summary ? summary.remainingCents : toCents(Math.abs(exp.amount));
+        const summary = incAllocMap.get(incomeRecordKey(inc));
+        const rem = summary ? summary.remainingCents : toCents(Math.abs(inc.amount));
         if (rem <= RECON_PENNY_TOLERANCE_CENTS) return false;
         if (!q) return true;
-        const fullCents = toCents(Math.abs(exp.amount));
+        const fullCents = toCents(Math.abs(inc.amount));
         if (
           queryAmountCents !== null &&
           (rem === queryAmountCents || fullCents === queryAmountCents)
@@ -335,16 +461,16 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
           return true;
         }
         const hay =
-          `${exp.expId} ${exp.date} ${exp.category} ${exp.subCategory} ${exp.description} ${exp.puja} ${exp.paymentMode}`.toLowerCase();
+          `${inc.incId} ${inc.date} ${inc.category} ${inc.subCategory} ${inc.description} ${inc.puja} ${inc.paymentMode}`.toLowerCase();
         return hay.includes(q);
       })
       .sort((a, b) => {
         if (queryAmountCents !== null) {
           const aRem =
-            expAllocMap.get(expenseRecordKey(a))?.remainingCents ??
+            incAllocMap.get(incomeRecordKey(a))?.remainingCents ??
             toCents(Math.abs(a.amount));
           const bRem =
-            expAllocMap.get(expenseRecordKey(b))?.remainingCents ??
+            incAllocMap.get(incomeRecordKey(b))?.remainingCents ??
             toCents(Math.abs(b.amount));
           const aMatch =
             aRem === queryAmountCents || toCents(Math.abs(a.amount)) === queryAmountCents
@@ -357,36 +483,90 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
           if (bMatch !== aMatch) return bMatch - aMatch;
         }
         return b.date.localeCompare(a.date);
+      })
+      .map((inc) => {
+        const key = incomeRecordKey(inc);
+        const summary = incAllocMap.get(key);
+        return {
+          key,
+          id: inc.incId,
+          date: inc.date,
+          category: inc.category,
+          description: inc.description,
+          remainingAmount: summary ? summary.remainingAmount : Math.abs(inc.amount),
+          totalAmount: Math.abs(inc.amount),
+          isPartial: summary?.status === 'partial',
+        };
       });
-  }, [expenseWorkspace, expAllocMap, expenseSearch]);
+  }, [ledgerType, expenseWorkspace, incomeWorkspace, expAllocMap, incAllocMap, targetSearch]);
 
   const regenerateFifoProposals = useCallback(
-    (nextBankKeys: Set<string>, nextExpKeys: Set<string>) => {
-      if (!expenseWorkspace) return;
+    (nextBankKeys: Set<string>, nextTargetKeys: Set<string>) => {
       const pickedBanks = scopedBankEntries.filter((e) =>
         nextBankKeys.has(bankEntryKey(e))
       );
-      const pickedExps = expenseWorkspace.records.filter((e) =>
-        nextExpKeys.has(expenseRecordKey(e))
+
+      if (ledgerType === 'Expense') {
+        if (!expenseWorkspace) return;
+        const pickedExps = expenseWorkspace.records.filter((e) =>
+          nextTargetKeys.has(expenseRecordKey(e))
+        );
+        const fifo = buildFifoAllocationProposals(
+          pickedBanks,
+          pickedExps,
+          bankAllocMap,
+          expAllocMap,
+          effectiveLinks
+        );
+        setProposals(
+          fifo.map((item) => ({
+            pairKey: item.pairKey,
+            bankEntry: item.bankEntry,
+            targetType: 'Expense',
+            targetId: item.expense.expId,
+            targetDescription: item.expense.description,
+            targetCategory: item.expense.category.trim(),
+            amountStr: item.allocatedAmount.toFixed(2),
+            notes: item.notes,
+          }))
+        );
+        return;
+      }
+
+      if (!incomeWorkspace) return;
+      const pickedIncs = incomeWorkspace.records.filter((i) =>
+        nextTargetKeys.has(incomeRecordKey(i))
       );
-      const fifo = buildFifoAllocationProposals(
+      const fifo = buildIncomeFifoAllocationProposals(
         pickedBanks,
-        pickedExps,
+        pickedIncs,
         bankAllocMap,
-        expAllocMap,
+        incAllocMap,
         effectiveLinks
       );
       setProposals(
         fifo.map((item) => ({
           pairKey: item.pairKey,
           bankEntry: item.bankEntry,
-          expense: item.expense,
+          targetType: 'Income',
+          targetId: item.income.incId,
+          targetDescription: item.income.description,
+          targetCategory: item.income.category.trim(),
           amountStr: item.allocatedAmount.toFixed(2),
           notes: item.notes,
         }))
       );
     },
-    [expenseWorkspace, scopedBankEntries, bankAllocMap, expAllocMap, effectiveLinks]
+    [
+      ledgerType,
+      expenseWorkspace,
+      incomeWorkspace,
+      scopedBankEntries,
+      bankAllocMap,
+      expAllocMap,
+      incAllocMap,
+      effectiveLinks,
+    ]
   );
 
   const toggleWorkbenchBank = (entry: BankLedgerEntry) => {
@@ -395,15 +575,14 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
     if (next.has(key)) next.delete(key);
     else next.add(key);
     setSelectedBankKeys(next);
-    regenerateFifoProposals(next, selectedExpKeys);
+    regenerateFifoProposals(next, selectedTargetKeys);
   };
 
-  const toggleWorkbenchExpense = (exp: LoadedExpenseWorkspace['records'][number]) => {
-    const key = expenseRecordKey(exp);
-    const next = new Set(selectedExpKeys);
+  const toggleWorkbenchTarget = (key: string) => {
+    const next = new Set(selectedTargetKeys);
     if (next.has(key)) next.delete(key);
     else next.add(key);
-    setSelectedExpKeys(next);
+    setSelectedTargetKeys(next);
     regenerateFifoProposals(selectedBankKeys, next);
   };
 
@@ -415,11 +594,19 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
       bankRemCents += summary ? summary.remainingCents : Math.abs(entry.tx.amountCents);
     }
 
-    let expRemCents = 0;
-    for (const exp of expenseWorkspace?.records ?? []) {
-      if (!selectedExpKeys.has(expenseRecordKey(exp))) continue;
-      const summary = expAllocMap.get(expenseRecordKey(exp));
-      expRemCents += summary ? summary.remainingCents : toCents(Math.abs(exp.amount));
+    let targetRemCents = 0;
+    if (ledgerType === 'Expense') {
+      for (const exp of expenseWorkspace?.records ?? []) {
+        if (!selectedTargetKeys.has(expenseRecordKey(exp))) continue;
+        const summary = expAllocMap.get(expenseRecordKey(exp));
+        targetRemCents += summary ? summary.remainingCents : toCents(Math.abs(exp.amount));
+      }
+    } else {
+      for (const inc of incomeWorkspace?.records ?? []) {
+        if (!selectedTargetKeys.has(incomeRecordKey(inc))) continue;
+        const summary = incAllocMap.get(incomeRecordKey(inc));
+        targetRemCents += summary ? summary.remainingCents : toCents(Math.abs(inc.amount));
+      }
     }
 
     let proposedCents = 0;
@@ -430,26 +617,29 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
       }
     }
 
-    const diffCents = Math.abs(bankRemCents - expRemCents);
+    const diffCents = Math.abs(bankRemCents - targetRemCents);
     const isBalanced =
       selectedBankKeys.size > 0 &&
-      selectedExpKeys.size > 0 &&
+      selectedTargetKeys.size > 0 &&
       diffCents <= RECON_PENNY_TOLERANCE_CENTS;
 
     return {
       bankRemAmount: fromCents(bankRemCents),
-      expRemAmount: fromCents(expRemCents),
+      targetRemAmount: fromCents(targetRemCents),
       proposedAmount: fromCents(proposedCents),
       diffAmount: fromCents(diffCents),
       isBalanced,
     };
   }, [
+    ledgerType,
     scopedBankEntries,
     selectedBankKeys,
     bankAllocMap,
     expenseWorkspace,
-    selectedExpKeys,
+    incomeWorkspace,
+    selectedTargetKeys,
     expAllocMap,
+    incAllocMap,
     proposals,
   ]);
 
@@ -457,26 +647,33 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
     return proposals.map((p) => ({
       bankTab: p.bankEntry.tab,
       bankUniqueId: p.bankEntry.tx.uniqueId,
-      targetType: 'Expense',
-      targetId: p.expense.expId,
+      targetType: p.targetType,
+      targetId: p.targetId,
       allocatedAmount: Number(p.amountStr) || 0,
-      category: p.expense.category.trim(),
+      category: p.targetCategory,
       linkMode: 'Manual',
       notes: p.notes.trim(),
     }));
   }, [proposals]);
 
   const workbenchValidation = useMemo(() => {
-    if (!expenseWorkspace || workbenchCandidateInputs.length === 0) {
+    if (workbenchCandidateInputs.length === 0) {
       return { valid: true, errors: [] as string[], normalizedLinks: [] };
     }
     return validateNewReconLinks(
       effectiveLinks,
       workbenchCandidateInputs,
       allBankEntries,
-      expenseWorkspace.records
+      expenseWorkspace?.records ?? [],
+      incomeWorkspace?.records ?? []
     );
-  }, [expenseWorkspace, workbenchCandidateInputs, effectiveLinks, allBankEntries]);
+  }, [
+    workbenchCandidateInputs,
+    effectiveLinks,
+    allBankEntries,
+    expenseWorkspace,
+    incomeWorkspace,
+  ]);
 
   const toggleMatch = (matchKey: string) => {
     setDeselectedKeys((prev) => {
@@ -491,19 +688,34 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
   };
 
   const handleToggleAll = () => {
-    if (!analysis) return;
-    if (selectedMatches.length === analysis.matches.length) {
-      setDeselectedKeys(new Set(analysis.matches.map((m) => m.matchKey)));
+    const keys =
+      ledgerType === 'Expense'
+        ? (expenseAnalysis?.matches.map((m) => m.matchKey) ?? [])
+        : (incomeAnalysis?.matches.map((m) => m.matchKey) ?? []);
+    if (keys.length === 0) return;
+    if (activeSelectedMatchesCount === keys.length) {
+      setDeselectedKeys(new Set(keys));
     } else {
       setDeselectedKeys(new Set());
     }
   };
 
+  const handleSwitchLedgerType = (nextType: ReconcileLedgerType) => {
+    if (nextType === ledgerType) return;
+    setLedgerType(nextType);
+    setDeselectedKeys(new Set());
+    resetWorkbenchSelections();
+    setErrorMsg(null);
+  };
+
   const handleApplyAutoMatches = async () => {
-    if (!bankLedgers || !expenseWorkspace) return;
+    if (!bankLedgers) return;
+    if (ledgerType === 'Expense' && !expenseWorkspace) return;
+    if (ledgerType === 'Income' && !incomeWorkspace) return;
+
     const hasHeaderInitialization =
-      tabsMissingHeaders.length > 0 || expenseMissingIsReconHeader;
-    if (selectedMatches.length === 0 && !hasHeaderInitialization) return;
+      tabsMissingHeaders.length > 0 || targetMissingIsReconHeader;
+    if (activeSelectedMatchesCount === 0 && !hasHeaderInitialization) return;
 
     const token = await getAccessToken();
     if (!token) {
@@ -520,16 +732,14 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
         reconLinks.map((l) => reconPairKey(l.bankUniqueId, l.targetType, l.targetId))
       );
       const virtualLinksByBank = new Map<string, ReconLink[]>();
-      const virtualLinksByExp = new Map<string, ReconLink[]>();
+      const virtualLinksByTarget = new Map<string, ReconLink[]>();
 
       for (const eff of effectiveLinks) {
         if (eff.sheetRowNumber !== null) continue;
         const bKey = eff.bankUniqueId.trim().toLowerCase();
-        const eKey = eff.targetId.trim().toLowerCase();
+        const tKey = `${eff.targetType}::${eff.targetId.trim().toLowerCase()}`;
         virtualLinksByBank.set(bKey, [...(virtualLinksByBank.get(bKey) ?? []), eff]);
-        if (eff.targetType === 'Expense') {
-          virtualLinksByExp.set(eKey, [...(virtualLinksByExp.get(eKey) ?? []), eff]);
-        }
+        virtualLinksByTarget.set(tKey, [...(virtualLinksByTarget.get(tKey) ?? []), eff]);
       }
 
       const linksToAppend: NewReconLinkInput[] = [];
@@ -546,82 +756,161 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
         Regular: [],
       };
       const expenseUpdates: ExpenseReconUpdate[] = [];
+      const incomeUpdates: IncomeReconUpdate[] = [];
 
-      for (const match of selectedMatches) {
-        const matchAmount =
-          match.matchedAmount && match.matchedAmount > 0
-            ? match.matchedAmount
-            : Math.min(
-                Math.abs(match.bankTx.amount),
-                Math.abs(match.expense.amount)
-              );
+      if (ledgerType === 'Expense') {
+        for (const match of selectedExpenseMatches) {
+          const matchAmount =
+            match.matchedAmount && match.matchedAmount > 0
+              ? match.matchedAmount
+              : Math.min(Math.abs(match.bankTx.amount), Math.abs(match.expense.amount));
 
-        queueLink({
-          bankTab: match.bankTab,
-          bankUniqueId: match.bankTx.uniqueId,
-          targetType: 'Expense',
-          targetId: match.expense.expId,
-          allocatedAmount: matchAmount,
-          category: match.expense.category.trim(),
-          linkMode: 'Auto',
-        });
-
-        // Materialize any touched legacy virtual links so partial/1:N additions remain complete
-        for (const v of virtualLinksByBank.get(match.bankTx.uniqueId.trim().toLowerCase()) ?? []) {
           queueLink({
-            linkId: v.linkId,
-            bankTab: v.bankTab,
-            bankUniqueId: v.bankUniqueId,
-            targetType: v.targetType,
-            targetId: v.targetId,
-            allocatedAmount: v.allocatedAmount,
-            category: v.category,
-            linkMode: v.linkMode,
+            bankTab: match.bankTab,
+            bankUniqueId: match.bankTx.uniqueId,
+            targetType: 'Expense',
+            targetId: match.expense.expId,
+            allocatedAmount: matchAmount,
+            category: match.expense.category.trim(),
+            linkMode: 'Auto',
           });
-        }
-        for (const v of virtualLinksByExp.get(match.expense.expId.trim().toLowerCase()) ?? []) {
-          queueLink({
-            linkId: v.linkId,
-            bankTab: v.bankTab,
-            bankUniqueId: v.bankUniqueId,
-            targetType: v.targetType,
-            targetId: v.targetId,
-            allocatedAmount: v.allocatedAmount,
-            category: v.category,
-            linkMode: v.linkMode,
-          });
-        }
 
-        if (match.needsBankUpdate && match.bankTx.sheetRowNumber) {
-          const upd: BankReconcileRowUpdate = {
-            sheetRowNumber: match.bankTx.sheetRowNumber,
-          };
-          if (match.needsBankTargetIdUpdate) {
-            upd.targetId = match.resultingBankTargetId ?? match.expense.expId;
+          for (const v of virtualLinksByBank.get(match.bankTx.uniqueId.trim().toLowerCase()) ??
+            []) {
+            queueLink({
+              linkId: v.linkId,
+              bankTab: v.bankTab,
+              bankUniqueId: v.bankUniqueId,
+              targetType: v.targetType,
+              targetId: v.targetId,
+              allocatedAmount: v.allocatedAmount,
+              category: v.category,
+              linkMode: v.linkMode,
+            });
           }
-          if (match.needsBankIsReconUpdate) {
-            upd.isRecon = match.resultingBankIsRecon ?? 'Yes';
+          for (const v of virtualLinksByTarget.get(
+            `Expense::${match.expense.expId.trim().toLowerCase()}`
+          ) ?? []) {
+            queueLink({
+              linkId: v.linkId,
+              bankTab: v.bankTab,
+              bankUniqueId: v.bankUniqueId,
+              targetType: v.targetType,
+              targetId: v.targetId,
+              allocatedAmount: v.allocatedAmount,
+              category: v.category,
+              linkMode: v.linkMode,
+            });
           }
-          if (match.needsBankCategoryUpdate) {
-            upd.category = match.resultingBankCategory ?? match.expense.category.trim();
+
+          if (match.needsBankUpdate && match.bankTx.sheetRowNumber) {
+            const upd: BankReconcileRowUpdate = {
+              sheetRowNumber: match.bankTx.sheetRowNumber,
+            };
+            if (match.needsBankTargetIdUpdate) {
+              upd.targetId = match.resultingBankTargetId ?? match.expense.expId;
+            }
+            if (match.needsBankIsReconUpdate) {
+              upd.isRecon = match.resultingBankIsRecon ?? 'Yes';
+            }
+            if (match.needsBankCategoryUpdate) {
+              upd.category = match.resultingBankCategory ?? match.expense.category.trim();
+            }
+            bankUpdatesByTab[match.bankTab].push(upd);
           }
-          bankUpdatesByTab[match.bankTab].push(upd);
+          if (match.needsExpenseUpdate && match.expense.sheetRowNumber) {
+            const expUpd: ExpenseReconUpdate = {
+              sheetRowNumber: match.expense.sheetRowNumber,
+            };
+            if (match.needsExpenseReconSourceUpdate) {
+              expUpd.reconSource =
+                match.resultingExpenseReconSource ?? formatBankReconSource([match.bankTab]);
+            }
+            if (match.needsExpenseReconIdUpdate) {
+              expUpd.reconSourceId = match.resultingExpenseReconId ?? match.bankTx.uniqueId;
+            }
+            if (match.needsExpenseIsReconUpdate) {
+              expUpd.isRecon = match.resultingExpenseIsRecon ?? 'Yes';
+            }
+            expenseUpdates.push(expUpd);
+          }
         }
-        if (match.needsExpenseUpdate && match.expense.sheetRowNumber) {
-          const expUpd: ExpenseReconUpdate = {
-            sheetRowNumber: match.expense.sheetRowNumber,
-          };
-          if (match.needsExpenseReconSourceUpdate) {
-            expUpd.reconSource =
-              match.resultingExpenseReconSource ?? formatBankReconSource([match.bankTab]);
+      } else {
+        for (const match of selectedIncomeMatches) {
+          const matchAmount =
+            match.matchedAmount && match.matchedAmount > 0
+              ? match.matchedAmount
+              : Math.min(Math.abs(match.bankTx.amount), Math.abs(match.income.amount));
+
+          queueLink({
+            bankTab: match.bankTab,
+            bankUniqueId: match.bankTx.uniqueId,
+            targetType: 'Income',
+            targetId: match.income.incId,
+            allocatedAmount: matchAmount,
+            category: match.income.category.trim(),
+            linkMode: 'Auto',
+          });
+
+          for (const v of virtualLinksByBank.get(match.bankTx.uniqueId.trim().toLowerCase()) ??
+            []) {
+            queueLink({
+              linkId: v.linkId,
+              bankTab: v.bankTab,
+              bankUniqueId: v.bankUniqueId,
+              targetType: v.targetType,
+              targetId: v.targetId,
+              allocatedAmount: v.allocatedAmount,
+              category: v.category,
+              linkMode: v.linkMode,
+            });
           }
-          if (match.needsExpenseReconIdUpdate) {
-            expUpd.reconSourceId = match.resultingExpenseReconId ?? match.bankTx.uniqueId;
+          for (const v of virtualLinksByTarget.get(
+            `Income::${match.income.incId.trim().toLowerCase()}`
+          ) ?? []) {
+            queueLink({
+              linkId: v.linkId,
+              bankTab: v.bankTab,
+              bankUniqueId: v.bankUniqueId,
+              targetType: v.targetType,
+              targetId: v.targetId,
+              allocatedAmount: v.allocatedAmount,
+              category: v.category,
+              linkMode: v.linkMode,
+            });
           }
-          if (match.needsExpenseIsReconUpdate) {
-            expUpd.isRecon = match.resultingExpenseIsRecon ?? 'Yes';
+
+          if (match.needsBankUpdate && match.bankTx.sheetRowNumber) {
+            const upd: BankReconcileRowUpdate = {
+              sheetRowNumber: match.bankTx.sheetRowNumber,
+            };
+            if (match.needsBankTargetIdUpdate) {
+              upd.targetId = match.resultingBankTargetId ?? match.income.incId;
+            }
+            if (match.needsBankIsReconUpdate) {
+              upd.isRecon = match.resultingBankIsRecon ?? 'Yes';
+            }
+            if (match.needsBankCategoryUpdate) {
+              upd.category = match.resultingBankCategory ?? match.income.category.trim();
+            }
+            bankUpdatesByTab[match.bankTab].push(upd);
           }
-          expenseUpdates.push(expUpd);
+          if (match.needsIncomeUpdate && match.income.sheetRowNumber) {
+            const incUpd: IncomeReconUpdate = {
+              sheetRowNumber: match.income.sheetRowNumber,
+            };
+            if (match.needsIncomeReconSourceUpdate) {
+              incUpd.reconSource =
+                match.resultingIncomeReconSource ?? formatBankReconSource([match.bankTab]);
+            }
+            if (match.needsIncomeReconIdUpdate) {
+              incUpd.reconSourceId = match.resultingIncomeReconId ?? match.bankTx.uniqueId;
+            }
+            if (match.needsIncomeIsReconUpdate) {
+              incUpd.isRecon = match.resultingIncomeIsRecon ?? 'Yes';
+            }
+            incomeUpdates.push(incUpd);
+          }
         }
       }
 
@@ -667,7 +956,11 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
       }
 
       let expenseUpdatedCount = 0;
-      if (expenseUpdates.length > 0 || expenseMissingIsReconHeader) {
+      if (
+        ledgerType === 'Expense' &&
+        expenseWorkspace &&
+        (expenseUpdates.length > 0 || expenseMissingIsReconHeader)
+      ) {
         expenseUpdatedCount = await batchUpdateExpenseReconIds(
           token,
           expenseWorkspace.meta,
@@ -675,9 +968,24 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
         );
       }
 
+      let incomeUpdatedCount = 0;
+      if (
+        ledgerType === 'Income' &&
+        incomeWorkspace &&
+        (incomeUpdates.length > 0 || incomeMissingIsReconHeader)
+      ) {
+        incomeUpdatedCount = await batchUpdateIncomeReconIds(
+          token,
+          incomeWorkspace.meta,
+          incomeUpdates
+        );
+      }
+
       await onReconciled({
+        ledgerType,
         bankUpdatedCount,
         expenseUpdatedCount,
+        incomeUpdatedCount,
         linksAppendedCount,
         updatedTabs,
       });
@@ -714,8 +1022,10 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
     try {
       const result = await executeAddReconLinks(token, workbenchCandidateInputs);
       await onReconciled({
+        ledgerType,
         bankUpdatedCount: result.bankUpdatedCount,
         expenseUpdatedCount: result.expenseUpdatedCount,
+        incomeUpdatedCount: result.incomeUpdatedCount,
         linksAppendedCount: result.appendedLinksCount,
         updatedTabs: result.updatedTabs,
       });
@@ -737,13 +1047,16 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isExpenseMode = ledgerType === 'Expense';
+  const activeAnalysisReady = isExpenseMode ? Boolean(expenseAnalysis) : Boolean(incomeAnalysis);
+
   const canConfirmAuto =
     !isLoading &&
     !isApplying &&
-    Boolean(analysis) &&
-    (selectedMatches.length > 0 ||
+    activeAnalysisReady &&
+    (activeSelectedMatchesCount > 0 ||
       tabsMissingHeaders.length > 0 ||
-      expenseMissingIsReconHeader);
+      targetMissingIsReconHeader);
 
   const canConfirmWorkbench =
     !isLoading &&
@@ -765,7 +1078,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
             <ArrowLeftRight className="h-5 w-5 text-teal-700" aria-hidden="true" />
             <div>
               <h2 id="reconcile-modal-title" className="text-base font-semibold text-slate-900">
-                Reconcile Bank Ledger &amp; Expense Ledger
+                Reconcile Bank Ledger &amp; {isExpenseMode ? 'Expense Ledger' : 'Income Ledger'}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
                 Record 1:1, 1:N, N:1, or M:N allocations in <strong>Recon_Links</strong> and sync{' '}
@@ -775,15 +1088,48 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isApplying}
-            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
-            aria-label="Close reconciliation modal"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-3">
+            {/* Target Ledger Switcher */}
+            <div
+              className="inline-flex rounded-md bg-slate-100 p-0.5 border border-slate-200"
+              role="group"
+              aria-label="Target ledger type"
+            >
+              <button
+                type="button"
+                disabled={isApplying}
+                onClick={() => handleSwitchLedgerType('Expense')}
+                className={`rounded px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  isExpenseMode
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Expense Ledger
+              </button>
+              <button
+                type="button"
+                disabled={isApplying}
+                onClick={() => handleSwitchLedgerType('Income')}
+                className={`rounded px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  !isExpenseMode
+                    ? 'bg-white text-emerald-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Income Ledger
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isApplying}
+              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
+              aria-label="Close reconciliation modal"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Mode Switcher Tabs */}
@@ -802,9 +1148,9 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
               }`}
             >
               Auto-Match (1:1)
-              {analysis && analysis.matches.length > 0 && (
+              {activeMatchesCount > 0 && (
                 <span className="ml-1.5 rounded bg-teal-100 px-1.5 py-0.5 font-mono text-[10px] text-teal-800 tabular-nums">
-                  {analysis.matches.length}
+                  {activeMatchesCount}
                 </span>
               )}
             </button>
@@ -915,7 +1261,8 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
 
             {activeTab === 'workbench' && (
               <span className="text-[11px] text-slate-500">
-                Select Bank items on the left and Expense items on the right to link 1:N, N:1, or M:N.
+                Select Bank {isExpenseMode ? 'Expense' : 'Income'} items on the left and{' '}
+                {isExpenseMode ? 'Expense' : 'Income'} Ledger items on the right to link 1:N, N:1, or M:N.
               </span>
             )}
           </div>
@@ -930,8 +1277,21 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
             </div>
           )}
 
+          {!isLoading && !isExpenseMode && !incomeWorkspace && (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+              <span>
+                Unable to load the Income_Ledger spreadsheet. Ensure your Google account has access to
+                the Income Ledger sheet and click Re-scan Sheets.
+              </span>
+            </div>
+          )}
+
           {activeTab === 'auto' &&
-            (tabsMissingHeaders.length > 0 || expenseMissingIsReconHeader) &&
+            (tabsMissingHeaders.length > 0 || targetMissingIsReconHeader) &&
             !isLoading && (
               <div className="space-y-1 rounded-md border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700">
                 {tabsMissingHeaders.map((item) => (
@@ -947,6 +1307,12 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                     initialize missing header column: <strong>Is_Recon</strong>.
                   </div>
                 )}
+                {incomeMissingIsReconHeader && (
+                  <div>
+                    Income_Ledger tab <strong>{incomeWorkspace?.meta.ledgerTabName}</strong> will
+                    initialize missing header column: <strong>Is_Recon</strong>.
+                  </div>
+                )}
               </div>
             )}
 
@@ -954,253 +1320,420 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
             <div className="flex flex-col items-center justify-center py-14 text-center">
               <Loader2 className="h-6 w-6 animate-spin text-teal-700" aria-hidden="true" />
               <p className="mt-3 text-xs font-medium text-slate-700">
-                Loading Bank Ledger (Puja &amp; Regular), Expense_Ledger, and Recon_Links...
+                Loading Bank Ledger (Puja &amp; Regular), Expense_Ledger, Income_Ledger, and Recon_Links...
               </p>
             </div>
-          ) : activeTab === 'auto' && analysis ? (
-            <>
-              {/* Auto-Match Summary Strip */}
-              <div className="grid grid-cols-2 divide-y divide-slate-200 rounded-md border border-slate-200 bg-slate-50 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-                <div className="px-4 py-3">
-                  <div className="text-xs text-slate-500">Selected Matches</div>
-                  <div className="mt-1 font-mono text-lg font-semibold text-teal-700 tabular-nums">
-                    {selectedMatches.length.toLocaleString()} /{' '}
-                    {analysis.matches.length.toLocaleString()}
-                  </div>
-                </div>
-                <div className="px-4 py-3">
-                  <div className="text-xs text-slate-500">Already Reconciled</div>
-                  <div className="mt-1 font-mono text-lg font-semibold text-emerald-700 tabular-nums">
-                    {analysis.alreadyReconciledCount.toLocaleString()}
-                  </div>
-                </div>
-                <div className="px-4 py-3">
-                  <div className="text-xs text-slate-500">Bank Expenses Unlinked</div>
-                  <div className="mt-1 font-mono text-lg font-semibold text-slate-800 tabular-nums">
-                    {analysis.unmatchedBankCount.toLocaleString()}
-                  </div>
-                  <div className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums">
-                    {formatUsd(analysis.unmatchedBankAmount)}
-                  </div>
-                </div>
-                <div className="px-4 py-3">
-                  <div className="text-xs text-slate-500">Expense Ledger Unlinked</div>
-                  <div className="mt-1 font-mono text-lg font-semibold text-slate-800 tabular-nums">
-                    {analysis.unmatchedExpenseCount.toLocaleString()}
-                  </div>
-                  <div className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums">
-                    {formatUsd(analysis.unmatchedExpenseAmount)}
-                  </div>
-                </div>
-              </div>
+          ) : activeTab === 'auto' && (isExpenseMode ? expenseAnalysis : incomeAnalysis) ? (
+            (() => {
+              const summaryAlreadyRecon = isExpenseMode
+                ? expenseAnalysis!.alreadyReconciledCount
+                : incomeAnalysis!.alreadyReconciledCount;
+              const summaryUnmatchedBankCount = isExpenseMode
+                ? expenseAnalysis!.unmatchedBankCount
+                : incomeAnalysis!.unmatchedBankCount;
+              const summaryUnmatchedBankAmt = isExpenseMode
+                ? expenseAnalysis!.unmatchedBankAmount
+                : incomeAnalysis!.unmatchedBankAmount;
+              const summaryUnmatchedTargetCount = isExpenseMode
+                ? expenseAnalysis!.unmatchedExpenseCount
+                : incomeAnalysis!.unmatchedIncomeCount;
+              const summaryUnmatchedTargetAmt = isExpenseMode
+                ? expenseAnalysis!.unmatchedExpenseAmount
+                : incomeAnalysis!.unmatchedIncomeAmount;
 
-              {analysis.matches.length === 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-4 py-5 text-xs text-slate-700">
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2
-                      className="h-4 w-4 shrink-0 text-emerald-700"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {analysis.alreadyReconciledCount > 0 &&
-                      analysis.unmatchedBankCount === 0 &&
-                      analysis.unmatchedExpenseCount === 0
-                        ? `All ${analysis.alreadyReconciledCount.toLocaleString()} matching expenses across the selected sheets are already reconciled.`
-                        : dateToleranceDays === null
-                          ? 'No new 1-to-1 exact remaining-balance matches were found. Use the Multi-Link Workbench for split (1:N), multi-payment (N:1), or M:N links.'
-                          : 'No new 1-to-1 matches were found with the selected Date Tolerance. Expand the date window or switch to Multi-Link Workbench for 1:N / N:1 links.'}
-                    </span>
-                  </div>
-                  {(analysis.unmatchedBankCount > 0 || analysis.unmatchedExpenseCount > 0) && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('workbench')}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-white px-3 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-50 whitespace-nowrap"
-                    >
-                      <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      Open Multi-Link Workbench
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="overflow-hidden rounded-md border border-slate-200">
-                  <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
-                    <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-800">
-                      <input
-                        type="checkbox"
-                        checked={
-                          analysis.matches.length > 0 &&
-                          selectedMatches.length === analysis.matches.length
-                        }
-                        onChange={handleToggleAll}
-                        className="h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
-                      />
-                      <span>
-                        Proposed 1-to-1 Matches ({selectedMatches.length} of{' '}
-                        {analysis.matches.length} selected)
-                      </span>
-                    </label>
-                    <span className="text-[11px] text-slate-500">
-                      {dateToleranceDays === null
-                        ? 'Matched on exact remaining balance (date ignored)'
-                        : 'Matched on exact remaining balance & date window'}
-                    </span>
+              return (
+                <>
+                  {/* Auto-Match Summary Strip */}
+                  <div className="grid grid-cols-2 divide-y divide-slate-200 rounded-md border border-slate-200 bg-slate-50 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+                    <div className="px-4 py-3">
+                      <div className="text-xs text-slate-500">Selected Matches</div>
+                      <div className="mt-1 font-mono text-lg font-semibold text-teal-700 tabular-nums">
+                        {activeSelectedMatchesCount.toLocaleString()} /{' '}
+                        {activeMatchesCount.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="px-4 py-3">
+                      <div className="text-xs text-slate-500">Already Reconciled</div>
+                      <div className="mt-1 font-mono text-lg font-semibold text-emerald-700 tabular-nums">
+                        {summaryAlreadyRecon.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="px-4 py-3">
+                      <div className="text-xs text-slate-500">
+                        Bank {isExpenseMode ? 'Expenses' : 'Income'} Unlinked
+                      </div>
+                      <div className="mt-1 font-mono text-lg font-semibold text-slate-800 tabular-nums">
+                        {summaryUnmatchedBankCount.toLocaleString()}
+                      </div>
+                      <div className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums">
+                        {formatUsd(summaryUnmatchedBankAmt)}
+                      </div>
+                    </div>
+                    <div className="px-4 py-3">
+                      <div className="text-xs text-slate-500">
+                        {isExpenseMode ? 'Expense Ledger' : 'Income Ledger'} Unlinked
+                      </div>
+                      <div className="mt-1 font-mono text-lg font-semibold text-slate-800 tabular-nums">
+                        {summaryUnmatchedTargetCount.toLocaleString()}
+                      </div>
+                      <div className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums">
+                        {formatUsd(summaryUnmatchedTargetAmt)}
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="max-h-[360px] overflow-auto">
-                    <table className="w-full border-collapse text-left text-xs">
-                      <thead className="sticky top-0 bg-slate-50 text-slate-600 shadow-[inset_0_-1px_0_0_#e2e8f0]">
-                        <tr>
-                          <th className="w-10 px-3 py-2 font-medium">Use</th>
-                          <th className="px-3 py-2 font-medium">Bank Ledger Expense</th>
-                          <th className="px-3 py-2 text-right font-medium">Matched</th>
-                          <th className="px-3 py-2 font-medium">Expense_Ledger Item</th>
-                          <th className="px-3 py-2 font-medium">Match Signal &amp; Writes</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {analysis.matches.map((m) => {
-                          const checked = !deselectedKeys.has(m.matchKey);
-                          const displayAmount = m.matchedAmount ?? Math.abs(m.bankTx.amount);
-                          const bankTotal = Math.abs(m.bankTx.amount);
-                          const isPartialLeg = Math.abs(displayAmount - bankTotal) > 0.01;
-                          return (
-                            <tr
-                              key={m.matchKey}
-                              className={
-                                checked
-                                  ? 'bg-white hover:bg-slate-50/80'
-                                  : 'bg-slate-50/60 text-slate-400'
-                              }
-                            >
-                              <td className="px-3 py-2.5 align-top">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => toggleMatch(m.matchKey)}
-                                  aria-label={`Select match ${m.bankTx.uniqueId} and ${m.expense.expId}`}
-                                  className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
-                                />
-                              </td>
-                              <td className="max-w-[260px] px-3 py-2.5 align-top">
-                                <div className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
-                                  <span className="font-semibold text-slate-700">{m.bankTab}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{m.bankTx.date}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="text-slate-500">{m.bankTx.source}</span>
-                                </div>
-                                <div
-                                  className="mt-0.5 truncate font-medium text-slate-800"
-                                  title={m.bankTx.description}
-                                >
-                                  {m.bankTx.description}
-                                </div>
-                                <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
-                                  ID: {m.bankTx.uniqueId}
-                                </div>
-                              </td>
-                              <td className="px-3 py-2.5 text-right align-top font-mono text-[12px] font-semibold text-slate-900 whitespace-nowrap tabular-nums">
-                                <div>{formatUsd(displayAmount)}</div>
-                                {isPartialLeg && (
-                                  <div className="text-[10px] font-normal text-amber-700">
-                                    of {formatUsd(bankTotal)}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="max-w-[260px] px-3 py-2.5 align-top">
-                                <div className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
-                                  <span className="font-semibold text-teal-700">
-                                    {m.expense.expId}
-                                  </span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{m.expense.date}</span>
-                                </div>
-                                <div
-                                  className="mt-0.5 truncate font-medium text-slate-800"
-                                  title={m.expense.description}
-                                >
-                                  {m.expense.description || '—'}
-                                </div>
-                                <div className="mt-0.5 truncate text-[11px] text-slate-500">
-                                  {m.expense.category || 'Uncategorized'}
-                                  {m.expense.subCategory ? ` / ${m.expense.subCategory}` : ''}
-                                </div>
-                              </td>
-                              <td className="px-3 py-2.5 align-top">
-                                <div className="text-[11px] font-medium text-slate-700">
-                                  {m.reason}
-                                </div>
-                                <div className="mt-1 space-y-0.5 font-mono text-[10px] text-slate-500">
-                                  {m.needsBankTargetIdUpdate && (
-                                    <div>
-                                      Bank Target ID ←{' '}
-                                      <span className="text-teal-700">
-                                        {m.resultingBankTargetId ?? m.expense.expId}
-                                      </span>
-                                    </div>
-                                  )}
-                                  {m.needsBankIsReconUpdate && (
-                                    <div>
-                                      Bank Is_Recon ←{' '}
-                                      <span className="text-emerald-700">
-                                        {m.resultingBankIsRecon ?? 'Yes'}
-                                      </span>
-                                    </div>
-                                  )}
-                                  {m.needsBankCategoryUpdate && (
-                                    <div>
-                                      Bank Category ←{' '}
-                                      <span className="text-teal-700">
-                                        {m.resultingBankCategory ?? m.expense.category}
-                                      </span>
-                                    </div>
-                                  )}
-                                  {m.needsExpenseReconSourceUpdate && (
-                                    <div>
-                                      Recon Source ←{' '}
-                                      <span className="text-slate-700">
-                                        {m.resultingExpenseReconSource ??
-                                          formatBankReconSource([m.bankTab])}
-                                      </span>
-                                    </div>
-                                  )}
-                                  {m.needsExpenseReconIdUpdate && (
-                                    <div>
-                                      Recon Source_ID ←{' '}
-                                      <span className="text-slate-700">
-                                        {m.resultingExpenseReconId ?? m.bankTx.uniqueId}
-                                      </span>
-                                    </div>
-                                  )}
-                                  {m.needsExpenseIsReconUpdate && (
-                                    <div>
-                                      Expense Is_Recon ←{' '}
-                                      <span className="text-emerald-700">
-                                        {m.resultingExpenseIsRecon ?? 'Yes'}
-                                      </span>
-                                    </div>
-                                  )}
-                                </div>
-                              </td>
+                  {activeMatchesCount === 0 ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-4 py-5 text-xs text-slate-700">
+                      <div className="flex items-center gap-2.5">
+                        <CheckCircle2
+                          className="h-4 w-4 shrink-0 text-emerald-700"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {summaryAlreadyRecon > 0 &&
+                          summaryUnmatchedBankCount === 0 &&
+                          summaryUnmatchedTargetCount === 0
+                            ? `All ${summaryAlreadyRecon.toLocaleString()} matching ${isExpenseMode ? 'expenses' : 'income records'} across the selected sheets are already reconciled.`
+                            : dateToleranceDays === null
+                              ? 'No new 1-to-1 exact remaining-balance matches were found. Use the Multi-Link Workbench for split (1:N), multi-payment (N:1), or M:N links.'
+                              : 'No new 1-to-1 matches were found with the selected Date Tolerance. Expand the date window or switch to Multi-Link Workbench for 1:N / N:1 links.'}
+                        </span>
+                      </div>
+                      {(summaryUnmatchedBankCount > 0 || summaryUnmatchedTargetCount > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('workbench')}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-white px-3 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-50 whitespace-nowrap"
+                        >
+                          <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Open Multi-Link Workbench
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="overflow-hidden rounded-md border border-slate-200">
+                      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+                        <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={
+                              activeMatchesCount > 0 &&
+                              activeSelectedMatchesCount === activeMatchesCount
+                            }
+                            onChange={handleToggleAll}
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                          />
+                          <span>
+                            Proposed 1-to-1 Matches ({activeSelectedMatchesCount} of{' '}
+                            {activeMatchesCount} selected)
+                          </span>
+                        </label>
+                        <span className="text-[11px] text-slate-500">
+                          {dateToleranceDays === null
+                            ? 'Matched on exact remaining balance (date ignored)'
+                            : 'Matched on exact remaining balance & date window'}
+                        </span>
+                      </div>
+
+                      <div className="max-h-[360px] overflow-auto">
+                        <table className="w-full border-collapse text-left text-xs">
+                          <thead className="sticky top-0 bg-slate-50 text-slate-600 shadow-[inset_0_-1px_0_0_#e2e8f0]">
+                            <tr>
+                              <th className="w-10 px-3 py-2 font-medium">Use</th>
+                              <th className="px-3 py-2 font-medium">
+                                Bank Ledger {isExpenseMode ? 'Expense' : 'Income'}
+                              </th>
+                              <th className="px-3 py-2 text-right font-medium">Matched</th>
+                              <th className="px-3 py-2 font-medium">
+                                {isExpenseMode ? 'Expense_Ledger' : 'Income_Ledger'} Item
+                              </th>
+                              <th className="px-3 py-2 font-medium">Match Signal &amp; Writes</th>
                             </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </>
-          ) : activeTab === 'workbench' && bankLedgers && expenseWorkspace ? (
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {isExpenseMode
+                              ? expenseAnalysis!.matches.map((m) => {
+                                  const checked = !deselectedKeys.has(m.matchKey);
+                                  const displayAmount =
+                                    m.matchedAmount ?? Math.abs(m.bankTx.amount);
+                                  const bankTotal = Math.abs(m.bankTx.amount);
+                                  const isPartialLeg = Math.abs(displayAmount - bankTotal) > 0.01;
+                                  return (
+                                    <tr
+                                      key={m.matchKey}
+                                      className={
+                                        checked
+                                          ? 'bg-white hover:bg-slate-50/80'
+                                          : 'bg-slate-50/60 text-slate-400'
+                                      }
+                                    >
+                                      <td className="px-3 py-2.5 align-top">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => toggleMatch(m.matchKey)}
+                                          aria-label={`Select match ${m.bankTx.uniqueId} and ${m.expense.expId}`}
+                                          className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                                        />
+                                      </td>
+                                      <td className="max-w-[260px] px-3 py-2.5 align-top">
+                                        <div className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                                          <span className="font-semibold text-slate-700">
+                                            {m.bankTab}
+                                          </span>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{m.bankTx.date}</span>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="text-slate-500">{m.bankTx.source}</span>
+                                        </div>
+                                        <div
+                                          className="mt-0.5 truncate font-medium text-slate-800"
+                                          title={m.bankTx.description}
+                                        >
+                                          {m.bankTx.description}
+                                        </div>
+                                        <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                                          ID: {m.bankTx.uniqueId}
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-2.5 text-right align-top font-mono text-[12px] font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                                        <div>{formatUsd(displayAmount)}</div>
+                                        {isPartialLeg && (
+                                          <div className="text-[10px] font-normal text-amber-700">
+                                            of {formatUsd(bankTotal)}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="max-w-[260px] px-3 py-2.5 align-top">
+                                        <div className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                                          <span className="font-semibold text-teal-700">
+                                            {m.expense.expId}
+                                          </span>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{m.expense.date}</span>
+                                        </div>
+                                        <div
+                                          className="mt-0.5 truncate font-medium text-slate-800"
+                                          title={m.expense.description}
+                                        >
+                                          {m.expense.description || '—'}
+                                        </div>
+                                        <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                                          {m.expense.category || 'Uncategorized'}
+                                          {m.expense.subCategory
+                                            ? ` / ${m.expense.subCategory}`
+                                            : ''}
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-2.5 align-top">
+                                        <div className="text-[11px] font-medium text-slate-700">
+                                          {m.reason}
+                                        </div>
+                                        <div className="mt-1 space-y-0.5 font-mono text-[10px] text-slate-500">
+                                          {m.needsBankTargetIdUpdate && (
+                                            <div>
+                                              Bank Target ID ←{' '}
+                                              <span className="text-teal-700">
+                                                {m.resultingBankTargetId ?? m.expense.expId}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {m.needsBankIsReconUpdate && (
+                                            <div>
+                                              Bank Is_Recon ←{' '}
+                                              <span className="text-emerald-700">
+                                                {m.resultingBankIsRecon ?? 'Yes'}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {m.needsBankCategoryUpdate && (
+                                            <div>
+                                              Bank Category ←{' '}
+                                              <span className="text-teal-700">
+                                                {m.resultingBankCategory ?? m.expense.category}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {m.needsExpenseReconSourceUpdate && (
+                                            <div>
+                                              Recon Source ←{' '}
+                                              <span className="text-slate-700">
+                                                {m.resultingExpenseReconSource ??
+                                                  formatBankReconSource([m.bankTab])}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {m.needsExpenseReconIdUpdate && (
+                                            <div>
+                                              Recon Source_ID ←{' '}
+                                              <span className="text-slate-700">
+                                                {m.resultingExpenseReconId ?? m.bankTx.uniqueId}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {m.needsExpenseIsReconUpdate && (
+                                            <div>
+                                              Expense Is_Recon ←{' '}
+                                              <span className="text-emerald-700">
+                                                {m.resultingExpenseIsRecon ?? 'Yes'}
+                                              </span>
+                                            </div>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })
+                              : incomeAnalysis!.matches.map((m) => {
+                                  const checked = !deselectedKeys.has(m.matchKey);
+                                  const displayAmount =
+                                    m.matchedAmount ?? Math.abs(m.bankTx.amount);
+                                  const bankTotal = Math.abs(m.bankTx.amount);
+                                  const isPartialLeg = Math.abs(displayAmount - bankTotal) > 0.01;
+                                  return (
+                                    <tr
+                                      key={m.matchKey}
+                                      className={
+                                        checked
+                                          ? 'bg-white hover:bg-slate-50/80'
+                                          : 'bg-slate-50/60 text-slate-400'
+                                      }
+                                    >
+                                      <td className="px-3 py-2.5 align-top">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => toggleMatch(m.matchKey)}
+                                          aria-label={`Select match ${m.bankTx.uniqueId} and ${m.income.incId}`}
+                                          className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                                        />
+                                      </td>
+                                      <td className="max-w-[260px] px-3 py-2.5 align-top">
+                                        <div className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                                          <span className="font-semibold text-slate-700">
+                                            {m.bankTab}
+                                          </span>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{m.bankTx.date}</span>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="text-slate-500">{m.bankTx.source}</span>
+                                        </div>
+                                        <div
+                                          className="mt-0.5 truncate font-medium text-slate-800"
+                                          title={m.bankTx.description}
+                                        >
+                                          {m.bankTx.description}
+                                        </div>
+                                        <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                                          ID: {m.bankTx.uniqueId}
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-2.5 text-right align-top font-mono text-[12px] font-semibold text-emerald-700 whitespace-nowrap tabular-nums">
+                                        <div>{formatUsd(displayAmount)}</div>
+                                        {isPartialLeg && (
+                                          <div className="text-[10px] font-normal text-amber-700">
+                                            of {formatUsd(bankTotal)}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="max-w-[260px] px-3 py-2.5 align-top">
+                                        <div className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                                          <span className="font-semibold text-emerald-700">
+                                            {m.income.incId}
+                                          </span>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{m.income.date}</span>
+                                        </div>
+                                        <div
+                                          className="mt-0.5 truncate font-medium text-slate-800"
+                                          title={m.income.description}
+                                        >
+                                          {m.income.description || '—'}
+                                        </div>
+                                        <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                                          {m.income.category || 'Uncategorized'}
+                                          {m.income.subCategory ? ` / ${m.income.subCategory}` : ''}
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-2.5 align-top">
+                                        <div className="text-[11px] font-medium text-slate-700">
+                                          {m.reason}
+                                        </div>
+                                        <div className="mt-1 space-y-0.5 font-mono text-[10px] text-slate-500">
+                                          {m.needsBankTargetIdUpdate && (
+                                            <div>
+                                              Bank Target ID ←{' '}
+                                              <span className="text-emerald-700">
+                                                {m.resultingBankTargetId ?? m.income.incId}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {m.needsBankIsReconUpdate && (
+                                            <div>
+                                              Bank Is_Recon ←{' '}
+                                              <span className="text-emerald-700">
+                                                {m.resultingBankIsRecon ?? 'Yes'}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {m.needsBankCategoryUpdate && (
+                                            <div>
+                                              Bank Category ←{' '}
+                                              <span className="text-teal-700">
+                                                {m.resultingBankCategory ?? m.income.category}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {m.needsIncomeReconSourceUpdate && (
+                                            <div>
+                                              Recon Source ←{' '}
+                                              <span className="text-slate-700">
+                                                {m.resultingIncomeReconSource ??
+                                                  formatBankReconSource([m.bankTab])}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {m.needsIncomeReconIdUpdate && (
+                                            <div>
+                                              Recon Source_ID ←{' '}
+                                              <span className="text-slate-700">
+                                                {m.resultingIncomeReconId ?? m.bankTx.uniqueId}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {m.needsIncomeIsReconUpdate && (
+                                            <div>
+                                              Income Is_Recon ←{' '}
+                                              <span className="text-emerald-700">
+                                                {m.resultingIncomeIsRecon ?? 'Yes'}
+                                              </span>
+                                            </div>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()
+          ) : activeTab === 'workbench' &&
+            bankLedgers &&
+            (isExpenseMode ? expenseWorkspace : incomeWorkspace) ? (
             <div className="space-y-4">
               {/* Two-Pane Selection Grid */}
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                {/* Left Pane: Bank Expenses */}
+                {/* Left Pane: Bank Transactions */}
                 <div className="flex flex-col overflow-hidden rounded-md border border-slate-200">
                   <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-2">
                     <span className="text-xs font-semibold text-slate-800">
-                      Bank Ledger Expenses ({workbenchBanks.length} with balance)
+                      Bank Ledger {isExpenseMode ? 'Expenses' : 'Income'} ({workbenchBanks.length}{' '}
+                      with balance)
                     </span>
                     <span className="font-mono text-[11px] font-semibold text-teal-700 tabular-nums">
                       {selectedBankKeys.size} selected · {formatUsd(workbenchTotals.bankRemAmount)}
@@ -1224,7 +1757,8 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                   <div className="max-h-[240px] divide-y divide-slate-100 overflow-y-auto bg-white">
                     {workbenchBanks.length === 0 ? (
                       <div className="px-4 py-6 text-center text-xs text-slate-500">
-                        No open Bank Expense transactions match your search.
+                        No open Bank {isExpenseMode ? 'Expense' : 'Income'} transactions match your
+                        search.
                       </div>
                     ) : (
                       workbenchBanks.map((entry) => {
@@ -1286,14 +1820,16 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                   </div>
                 </div>
 
-                {/* Right Pane: Expense Ledger */}
+                {/* Right Pane: Expense or Income Ledger */}
                 <div className="flex flex-col overflow-hidden rounded-md border border-slate-200">
                   <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-2">
                     <span className="text-xs font-semibold text-slate-800">
-                      Expense_Ledger Items ({workbenchExpenses.length} with balance)
+                      {isExpenseMode ? 'Expense_Ledger' : 'Income_Ledger'} Items (
+                      {workbenchTargets.length} with balance)
                     </span>
                     <span className="font-mono text-[11px] font-semibold text-teal-700 tabular-nums">
-                      {selectedExpKeys.size} selected · {formatUsd(workbenchTotals.expRemAmount)}
+                      {selectedTargetKeys.size} selected ·{' '}
+                      {formatUsd(workbenchTotals.targetRemAmount)}
                     </span>
                   </div>
                   <div className="border-b border-slate-200 bg-white px-3 py-2">
@@ -1304,29 +1840,29 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                       />
                       <input
                         type="search"
-                        value={expenseSearch}
-                        onChange={(e) => setExpenseSearch(e.target.value)}
-                        placeholder="Search Exp_ID, exact amount, category, description, payment mode..."
+                        value={targetSearch}
+                        onChange={(e) => setTargetSearch(e.target.value)}
+                        placeholder={
+                          isExpenseMode
+                            ? 'Search Exp_ID, exact amount, category, description, payment mode...'
+                            : 'Search Inc_ID, exact amount, category, description, payment mode...'
+                        }
                         className="w-full rounded border border-slate-300 bg-white py-1.5 pr-2.5 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
                       />
                     </div>
                   </div>
                   <div className="max-h-[240px] divide-y divide-slate-100 overflow-y-auto bg-white">
-                    {workbenchExpenses.length === 0 ? (
+                    {workbenchTargets.length === 0 ? (
                       <div className="px-4 py-6 text-center text-xs text-slate-500">
-                        No open Expense_Ledger items match your search.
+                        No open {isExpenseMode ? 'Expense_Ledger' : 'Income_Ledger'} items match
+                        your search.
                       </div>
                     ) : (
-                      workbenchExpenses.map((exp) => {
-                        const key = expenseRecordKey(exp);
-                        const checked = selectedExpKeys.has(key);
-                        const summary = expAllocMap.get(key);
-                        const rem = summary ? summary.remainingAmount : Math.abs(exp.amount);
-                        const total = Math.abs(exp.amount);
-                        const isPartial = summary?.status === 'partial';
+                      workbenchTargets.map((item) => {
+                        const checked = selectedTargetKeys.has(item.key);
                         return (
                           <label
-                            key={key}
+                            key={item.key}
                             className={`flex cursor-pointer items-start justify-between gap-3 px-3 py-2 text-xs transition-colors ${
                               checked ? 'bg-teal-50/70' : 'hover:bg-slate-50'
                             }`}
@@ -1335,32 +1871,40 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                               <input
                                 type="checkbox"
                                 checked={checked}
-                                onChange={() => toggleWorkbenchExpense(exp)}
+                                onChange={() => toggleWorkbenchTarget(item.key)}
                                 className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
                               />
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
-                                  <span className="font-semibold text-teal-700">{exp.expId}</span>
+                                  <span
+                                    className={`font-semibold ${
+                                      isExpenseMode ? 'text-teal-700' : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    {item.id}
+                                  </span>
                                   <span className="text-slate-400">·</span>
-                                  <span className="text-slate-600">{exp.date}</span>
+                                  <span className="text-slate-600">{item.date}</span>
                                   <span className="text-slate-400">·</span>
                                   <span className="font-sans text-slate-600">
-                                    {exp.category || 'Uncategorized'}
+                                    {item.category || 'Uncategorized'}
                                   </span>
                                 </div>
                                 <div
                                   className="mt-0.5 truncate font-medium text-slate-800"
-                                  title={exp.description}
+                                  title={item.description}
                                 >
-                                  {exp.description || '—'}
+                                  {item.description || '—'}
                                 </div>
                               </div>
                             </div>
                             <div className="shrink-0 text-right font-mono tabular-nums">
-                              <div className="font-semibold text-slate-900">{formatUsd(rem)}</div>
-                              {isPartial && (
+                              <div className="font-semibold text-slate-900">
+                                {formatUsd(item.remainingAmount)}
+                              </div>
+                              {item.isPartial && (
                                 <div className="text-[10px] text-amber-700">
-                                  rem of {formatUsd(total)}
+                                  rem of {formatUsd(item.totalAmount)}
                                 </div>
                               )}
                             </div>
@@ -1383,9 +1927,11 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                       </strong>
                     </div>
                     <div>
-                      <span className="text-slate-500">Selected Expenses: </span>
+                      <span className="text-slate-500">
+                        Selected {isExpenseMode ? 'Expenses' : 'Income'}:{' '}
+                      </span>
                       <strong className="font-mono text-slate-900 tabular-nums">
-                        {formatUsd(workbenchTotals.expRemAmount)}
+                        {formatUsd(workbenchTotals.targetRemAmount)}
                       </strong>
                     </div>
                     <div>
@@ -1394,7 +1940,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                         {formatUsd(workbenchTotals.proposedAmount)}
                       </strong>
                     </div>
-                    {selectedBankKeys.size > 0 && selectedExpKeys.size > 0 && (
+                    {selectedBankKeys.size > 0 && selectedTargetKeys.size > 0 && (
                       <span
                         className={`rounded px-2 py-0.5 text-[11px] font-medium ${
                           workbenchTotals.isBalanced
@@ -1409,12 +1955,12 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                     )}
                   </div>
 
-                  {(selectedBankKeys.size > 0 || selectedExpKeys.size > 0) && (
+                  {(selectedBankKeys.size > 0 || selectedTargetKeys.size > 0) && (
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() =>
-                          regenerateFifoProposals(selectedBankKeys, selectedExpKeys)
+                          regenerateFifoProposals(selectedBankKeys, selectedTargetKeys)
                         }
                         className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                       >
@@ -1434,8 +1980,9 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
 
                 {proposals.length === 0 ? (
                   <p className="text-xs text-slate-500">
-                    Check at least one Bank Expense transaction and one Expense_Ledger item above to
-                    preview and edit allocation amounts.
+                    Check at least one Bank {isExpenseMode ? 'Expense' : 'Income'} transaction and
+                    one {isExpenseMode ? 'Expense_Ledger' : 'Income_Ledger'} item above to preview
+                    and edit allocation amounts.
                   </p>
                 ) : (
                   <div className="overflow-hidden rounded border border-slate-200 bg-white">
@@ -1443,7 +1990,9 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                       <thead className="bg-slate-50 text-slate-600 shadow-[inset_0_-1px_0_0_#e2e8f0]">
                         <tr>
                           <th className="px-3 py-2 font-medium">Bank Transaction</th>
-                          <th className="px-3 py-2 font-medium">Expense Item</th>
+                          <th className="px-3 py-2 font-medium">
+                            {isExpenseMode ? 'Expense Item' : 'Income Item'}
+                          </th>
                           <th className="px-3 py-2 font-medium">Category</th>
                           <th className="w-36 px-3 py-2 font-medium">Allocated ($)</th>
                           <th className="px-3 py-2 font-medium">Notes</th>
@@ -1462,15 +2011,21 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                               </div>
                             </td>
                             <td className="px-3 py-2 align-middle">
-                              <div className="font-mono text-[11px] font-semibold text-teal-700">
-                                {prop.expense.expId}
+                              <div
+                                className={`font-mono text-[11px] font-semibold ${
+                                  prop.targetType === 'Income'
+                                    ? 'text-emerald-700'
+                                    : 'text-teal-700'
+                                }`}
+                              >
+                                {prop.targetId}
                               </div>
                               <div className="max-w-[220px] truncate text-[11px] text-slate-500">
-                                {prop.expense.description}
+                                {prop.targetDescription}
                               </div>
                             </td>
                             <td className="px-3 py-2 align-middle text-slate-700">
-                              {prop.expense.category || 'Uncategorized'}
+                              {prop.targetCategory || 'Uncategorized'}
                             </td>
                             <td className="px-3 py-2 align-middle">
                               <input
@@ -1486,7 +2041,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                                     )
                                   );
                                 }}
-                                aria-label={`Allocated amount for ${prop.bankEntry.tx.uniqueId} to ${prop.expense.expId}`}
+                                aria-label={`Allocated amount for ${prop.bankEntry.tx.uniqueId} to ${prop.targetId}`}
                                 className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none tabular-nums"
                               />
                             </td>
@@ -1566,9 +2121,9 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
               >
                 {isApplying
                   ? 'Updating Google Sheets...'
-                  : selectedMatches.length > 0
-                    ? `Confirm & Update ${selectedMatches.length} Match${selectedMatches.length === 1 ? '' : 'es'}`
-                    : tabsMissingHeaders.length > 0 || expenseMissingIsReconHeader
+                  : activeSelectedMatchesCount > 0
+                    ? `Confirm & Update ${activeSelectedMatchesCount} Match${activeSelectedMatchesCount === 1 ? '' : 'es'}`
+                    : tabsMissingHeaders.length > 0 || targetMissingIsReconHeader
                       ? 'Initialize Missing Columns'
                       : 'No Updates Selected'}
               </button>

@@ -31,7 +31,7 @@ const MAX_TOOL_TURNS = 4;
 const runSqlQueryTool: FunctionDeclaration = {
   name: 'run_sql_query',
   description:
-    'Execute a read-only SQLite SELECT or WITH query over expense_ledger, bank_ledger, and cat_subcat. Always aggregate monetary columns using amount_cents or abs_amount_cents (exact integer cents) and convert via ROUND(SUM(...) / 100.0, 2).',
+    'Execute a read-only SQLite SELECT or WITH query over expense_ledger, income_ledger, bank_ledger, cat_subcat, income_cat_subcat, category_budgets, and income_category_budgets. Always aggregate monetary columns using amount_cents or abs_amount_cents (exact integer cents) and convert via ROUND(SUM(...) / 100.0, 2).',
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -113,9 +113,17 @@ const setVisualOutputTool: FunctionDeclaration = {
 };
 
 function buildSystemInstruction(req: ChatApiRequest): string {
-  const { filters, expenses, bankTransactions, categories, pujas } = req.snapshot;
+  const {
+    filters,
+    expenses,
+    incomes = [],
+    bankTransactions,
+    categories,
+    incomeCategories = [],
+    pujas,
+  } = req.snapshot;
 
-  return `You are HDBS Puja Financials's financial analytics assistant for the Puja & Regular Expense and Bank Statement ledgers.
+  return `You are HDBS Puja Financials's financial analytics assistant for the Puja & Regular Expense, Income, and Bank Statement ledgers.
 You operate in STRICTLY READ-ONLY mode. You NEVER invent, estimate, or mentally add dollar figures.
 Note: Expense rows with sub-category "Seed Money" (and their reconciled Bank Statement entries) are excluded from all tables and calculations because Seed Money is not a true expense (it only exists in the sheet for bank reconciliation).
 
@@ -123,23 +131,25 @@ ${SQL_SCHEMA_DESCRIPTION}
 
 Current Loaded Snapshot Stats:
 - expense_ledger rows: ${expenses.length}
+- income_ledger rows: ${incomes.length}
 - bank_ledger rows: ${bankTransactions.length}
-- Categories in LookUp: ${categories.slice(0, 30).join(', ') || 'None'}
+- Expense Categories in LookUp: ${categories.slice(0, 30).join(', ') || 'None'}
+- Income Categories in LookUp: ${incomeCategories.slice(0, 30).join(', ') || 'None'}
 - Distinct Puja tags: ${pujas.join(', ') || 'Puja, Regular'}
 
 Active Dashboard Filters (apply these by default in your SQL WHERE clauses UNLESS the user explicitly asks to compare across all tabs/statuses/links or asks for overall unfiltered totals):
-- ledgerScope: ${filters.ledgerScope} (matches expense_ledger.ledger_group and bank_ledger.account_tab when not 'All')
-- pujaTag: ${filters.pujaTag} (matches LOWER(expense_ledger.puja) when not 'all')
+- ledgerScope: ${filters.ledgerScope} (matches expense_ledger.ledger_group, income_ledger.ledger_group, and bank_ledger.account_tab when not 'All')
+- pujaTag: ${filters.pujaTag} (matches LOWER(expense_ledger.puja) or LOWER(income_ledger.puja) when not 'all')
 - paymentStatus: ${filters.paymentStatus} (matches expense_ledger.normalized_status when not 'All')
 - linkState: ${filters.linkState} (matches is_linked = 1 for 'Linked' or is_linked = 0 for 'Unlinked' when not 'All')
 - startDate: ${filters.startDate || 'none'}
 - endDate: ${filters.endDate || 'none'}
 
 Rules:
-1. ALWAYS call \`run_sql_query\` before answering any question about counts, totals, categories, sub-categories, bank sources, reconciliation gaps, or specific transactions.
-2. Batch multiple independent \`run_sql_query\` calls together in the SAME turn whenever you need to compare tables (for example, querying \`expense_ledger\` and \`bank_ledger\` in parallel, or using CTEs/UNION in one SQL query) to minimize round-trips.
+1. ALWAYS call \`run_sql_query\` before answering any question about counts, totals, categories, sub-categories, bank sources, reconciliation gaps, income vs expense comparisons, or specific transactions.
+2. Batch multiple independent \`run_sql_query\` calls together in the SAME turn whenever you need to compare tables (for example, querying \`expense_ledger\`, \`income_ledger\`, and \`bank_ledger\` in parallel, or using CTEs/UNION in one SQL query) to minimize round-trips.
 3. ALWAYS aggregate monetary sums on \`amount_cents\` (or \`abs_amount_cents\` on bank_ledger) and format USD via \`ROUND(SUM(amount_cents) / 100.0, 2)\` in SQL so numbers are penny-exact. Prefer focused \`GROUP BY\` or \`WHERE is_linked = 0\` queries over broad unaggregated table dumps.
-4. For Bank Expenses vs Bank Income, always check \`transaction_type = 'Expense'\` vs \`transaction_type = 'Income'\` on \`bank_ledger\`.
+4. For Bank Expenses vs Bank Income, always check \`transaction_type = 'Expense'\` vs \`transaction_type = 'Income'\` on \`bank_ledger\`. Use \`income_ledger\` for Income Ledger records and join against \`bank_ledger\` where \`transaction_type = 'Income'\`.
 5. If a SQL query returns an error, read the error message, fix your SQL syntax or column name, and call \`run_sql_query\` again.
 6. The UI automatically displays and exports the full result table from your last successful \`run_sql_query\`. Only call \`set_visual_output\` when the user requests a chart (\`bar\`, \`pie\`, or \`line\`) or a visual chart clearly improves comprehension—and omit \`tableRowsJson\` when \`run_sql_query\` already returned the needed table.
 7. Keep your final text response concise, factual, and formatted in clean Markdown with exact USD amounts ($X,XXX.XX). Never fabricate columns or numbers not observed in tool results.`;

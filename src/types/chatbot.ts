@@ -32,6 +32,25 @@ export interface SnapshotExpenseRow {
   isLinked: boolean;
 }
 
+export interface SnapshotIncomeRow {
+  incId: string;
+  puja: string;
+  ledgerGroup: AccountType;
+  date: string;
+  amountCents: number;
+  amountUsd: number;
+  category: string;
+  subCategory: string;
+  status: string;
+  paymentMode: string;
+  description: string;
+  reconSource: string;
+  reconSourceId: string;
+  isRecon: 'Yes' | 'No';
+  isLinked: boolean;
+  notes: string;
+}
+
 export interface SnapshotBankRow {
   uniqueId: string;
   accountTab: AccountType;
@@ -69,6 +88,10 @@ export interface LedgerSnapshotPayload {
   categories: string[];
   pujas: string[];
   categoryBudgets?: SnapshotCategoryBudgetRow[];
+  incomes?: SnapshotIncomeRow[];
+  incomeCatSubcats?: SnapshotCatSubcatRow[];
+  incomeCategories?: string[];
+  incomeCategoryBudgets?: SnapshotCategoryBudgetRow[];
 }
 
 export type DynamicChartType = 'bar' | 'pie' | 'line';
@@ -168,6 +191,44 @@ export interface CategoryBreakdownItem {
   }>;
 }
 
+export interface IncomeCategoryBreakdownItem {
+  category: string;
+  budgetCents: number;
+  budgetUsd: number;
+  overUnderCents: number;
+  overUnderUsd: number;
+  count: number;
+  totalCents: number;
+  totalUsd: number;
+  linkedCount: number;
+  linkedCents: number;
+  linkedUsd: number;
+  unlinkedCount: number;
+  unlinkedCents: number;
+  unlinkedUsd: number;
+  bankCount: number;
+  bankTotalCents: number;
+  bankTotalUsd: number;
+  bankLinkedCount: number;
+  bankLinkedCents: number;
+  bankLinkedUsd: number;
+  bankUnlinkedCount: number;
+  bankUnlinkedCents: number;
+  bankUnlinkedUsd: number;
+  varianceCents: number;
+  varianceUsd: number;
+  subCategories: Array<{
+    subCategory: string;
+    count: number;
+    totalCents: number;
+    totalUsd: number;
+    linkedCount: number;
+    linkedUsd: number;
+    unlinkedCount: number;
+    unlinkedUsd: number;
+  }>;
+}
+
 export interface SourceBreakdownItem {
   source: string;
   totalCount: number;
@@ -213,7 +274,33 @@ export interface DashboardAnalyticsResult {
     bankRegularExpenseCents: number;
     bankRegularExpenseUsd: number;
     bankIncomeCount: number;
+    bankIncomeTotalCents: number;
     bankIncomeTotalUsd: number;
+    bankPujaIncomeCount: number;
+    bankPujaIncomeCents: number;
+    bankPujaIncomeUsd: number;
+    bankRegularIncomeCount: number;
+    bankRegularIncomeCents: number;
+    bankRegularIncomeUsd: number;
+    bankIncomeLinkedCount: number;
+    bankIncomeLinkedUsd: number;
+    bankIncomeUnlinkedCount: number;
+    bankIncomeUnlinkedCents: number;
+    bankIncomeUnlinkedUsd: number;
+    bankPujaIncomeUnlinkedCount: number;
+    bankPujaIncomeUnlinkedCents: number;
+    bankPujaIncomeUnlinkedUsd: number;
+    bankRegularIncomeUnlinkedCount: number;
+    bankRegularIncomeUnlinkedCents: number;
+    bankRegularIncomeUnlinkedUsd: number;
+    incomeCount: number;
+    incomeTotalCents: number;
+    incomeTotalUsd: number;
+    incomeLinkedCount: number;
+    incomeLinkedUsd: number;
+    incomeUnlinkedCount: number;
+    incomeUnlinkedCents: number;
+    incomeUnlinkedUsd: number;
     bankLinkedCount: number;
     bankLinkedUsd: number;
     bankUnlinkedCount: number;
@@ -243,10 +330,13 @@ export interface DashboardAnalyticsResult {
     unlinkedExpenseUsd: number;
   }>;
   categoryBreakdown: CategoryBreakdownItem[];
+  incomeCategoryBreakdown: IncomeCategoryBreakdownItem[];
   sourceBreakdown: SourceBreakdownItem[];
   unlinkedBankBySource: SourceBreakdownItem[];
   unlinkedExpenseByCategory: CategoryBreakdownItem[];
   monthlyTrend: MonthlyTrendItem[];
   filteredExpenses: SnapshotExpenseRow[];
   filteredBankExpenses: SnapshotBankRow[];
+  filteredIncomes: SnapshotIncomeRow[];
+  filteredBankIncomes: SnapshotBankRow[];
 }

@@ -1,4 +1,5 @@
 import { ExpenseRecord } from '../types/expense';
+import { IncomeRecord } from '../types/income';
 import {
   AllocationStatus,
   AllocationSummary,
@@ -12,6 +13,7 @@ import {
   BankLedgerEntry,
   LinkedBankFieldPatch,
   LinkedExpenseFieldPatch,
+  LinkedIncomeFieldPatch,
 } from './reconciler';
 
 export const RECON_PENNY_TOLERANCE_CENTS = 1;
@@ -135,6 +137,10 @@ export function expenseRecordKey(exp: ExpenseRecord): string {
   return `${exp.expId.trim()}::${exp.sheetRowNumber ?? exp.expId.trim()}`;
 }
 
+export function incomeRecordKey(inc: IncomeRecord): string {
+  return `${inc.incId.trim()}::${inc.sheetRowNumber ?? inc.incId.trim()}`;
+}
+
 /**
  * Computes dynamic link cardinality ('1:1', '1:N', 'N:1', 'M:N') across the
  * connected component of links touching a given seed bank/target node.
@@ -248,14 +254,16 @@ function summarizeAllocation(
 export function buildEffectiveReconLinks(
   sheetLinks: ReconLink[],
   bankEntries: BankLedgerEntry[],
-  expenses: ExpenseRecord[]
+  expenses: ExpenseRecord[],
+  incomes: IncomeRecord[] = []
 ): ReconLink[] {
   const effective: ReconLink[] = [];
   const seenPairs = new Set<string>();
   const banksWithExplicitLinks = new Set<string>();
   const expensesWithExplicitLinks = new Set<string>();
+  const incomesWithExplicitLinks = new Set<string>();
 
-  // Index sheet-persisted bank expenses & expense records so explicit links resolve authoritative bankTab
+  // Index sheet-persisted bank rows so explicit links resolve authoritative bankTab
   const bankById = new Map<string, BankLedgerEntry>();
   for (const entry of bankEntries) {
     if (entry.tx.reviewStatus === 'discarded') continue;
@@ -285,6 +293,8 @@ export function buildEffectiveReconLinks(
     banksWithExplicitLinks.add(bankIdNorm);
     if (link.targetType === 'Expense') {
       expensesWithExplicitLinks.add(targetIdNorm);
+    } else if (link.targetType === 'Income') {
+      incomesWithExplicitLinks.add(targetIdNorm);
     }
   }
 
@@ -293,6 +303,14 @@ export function buildEffectiveReconLinks(
     const idNorm = exp.expId.trim().toLowerCase();
     if (idNorm && !expById.has(idNorm)) {
       expById.set(idNorm, exp);
+    }
+  }
+
+  const incById = new Map<string, IncomeRecord>();
+  for (const inc of incomes) {
+    const idNorm = inc.incId.trim().toLowerCase();
+    if (idNorm && !incById.has(idNorm)) {
+      incById.set(idNorm, inc);
     }
   }
 
@@ -381,6 +399,91 @@ export function buildEffectiveReconLinks(
     });
   }
 
+  // Pass C: Legacy Bank Income Target_ID -> Income
+  for (const entry of bankEntries) {
+    if (entry.tx.reviewStatus === 'discarded' || entry.tx.transactionType !== 'Income') continue;
+    const bankIdNorm = entry.tx.uniqueId.trim().toLowerCase();
+    if (!bankIdNorm || banksWithExplicitLinks.has(bankIdNorm)) continue;
+
+    const targetIds = parseIdList(entry.tx.targetId);
+    if (targetIds.length !== 1) continue;
+
+    const targetInc = incById.get(targetIds[0].toLowerCase());
+    if (!targetInc) continue;
+
+    const incIdNorm = targetInc.incId.trim().toLowerCase();
+    if (incomesWithExplicitLinks.has(incIdNorm)) continue;
+
+    const pKey = reconPairKey(entry.tx.uniqueId, 'Income', targetInc.incId);
+    if (seenPairs.has(pKey)) continue;
+
+    const bankCents = Math.abs(entry.tx.amountCents);
+    const incCents = toCents(Math.abs(targetInc.amount));
+    const allocCents = Math.min(bankCents, incCents);
+    if (allocCents <= 0) continue;
+
+    seenPairs.add(pKey);
+    banksWithExplicitLinks.add(bankIdNorm);
+    incomesWithExplicitLinks.add(incIdNorm);
+
+    effective.push({
+      linkId: generateLinkId(entry.tx.uniqueId, 'Income', targetInc.incId),
+      sheetRowNumber: null,
+      bankTab: entry.tab,
+      bankUniqueId: entry.tx.uniqueId.trim(),
+      targetType: 'Income',
+      targetId: targetInc.incId.trim(),
+      allocatedAmount: fromCents(allocCents),
+      allocatedCents: allocCents,
+      category: targetInc.category.trim() || (entry.tx.category ?? '').trim(),
+      linkMode: 'Auto',
+      linkedAt: '',
+      notes: '',
+    });
+  }
+
+  // Pass D: Legacy Income Recon_Source_ID -> Bank Income
+  for (const inc of incomes) {
+    const incIdNorm = inc.incId.trim().toLowerCase();
+    if (!incIdNorm || incomesWithExplicitLinks.has(incIdNorm)) continue;
+
+    const reconIds = parseIdList(inc.reconSourceId);
+    if (reconIds.length !== 1) continue;
+
+    const bankEntry = bankById.get(reconIds[0].toLowerCase());
+    if (!bankEntry || bankEntry.tx.transactionType !== 'Income') continue;
+
+    const bankIdNorm = bankEntry.tx.uniqueId.trim().toLowerCase();
+    if (banksWithExplicitLinks.has(bankIdNorm)) continue;
+
+    const pKey = reconPairKey(bankEntry.tx.uniqueId, 'Income', inc.incId);
+    if (seenPairs.has(pKey)) continue;
+
+    const bankCents = Math.abs(bankEntry.tx.amountCents);
+    const incCents = toCents(Math.abs(inc.amount));
+    const allocCents = Math.min(bankCents, incCents);
+    if (allocCents <= 0) continue;
+
+    seenPairs.add(pKey);
+    banksWithExplicitLinks.add(bankIdNorm);
+    incomesWithExplicitLinks.add(incIdNorm);
+
+    effective.push({
+      linkId: generateLinkId(bankEntry.tx.uniqueId, 'Income', inc.incId),
+      sheetRowNumber: null,
+      bankTab: bankEntry.tab,
+      bankUniqueId: bankEntry.tx.uniqueId.trim(),
+      targetType: 'Income',
+      targetId: inc.incId.trim(),
+      allocatedAmount: fromCents(allocCents),
+      allocatedCents: allocCents,
+      category: inc.category.trim() || (bankEntry.tx.category ?? '').trim(),
+      linkMode: 'Auto',
+      linkedAt: '',
+      notes: '',
+    });
+  }
+
   return effective;
 }
 
@@ -435,6 +538,32 @@ export function computeExpenseAllocationMap(
   return out;
 }
 
+export function computeIncomeAllocationMap(
+  incomes: IncomeRecord[],
+  allLinks: ReconLink[]
+): Map<string, AllocationSummary> {
+  const linksByIncId = new Map<string, ReconLink[]>();
+  for (const link of allLinks) {
+    if (link.targetType !== 'Income') continue;
+    const idNorm = link.targetId.trim().toLowerCase();
+    if (!idNorm) continue;
+    const arr = linksByIncId.get(idNorm) ?? [];
+    arr.push(link);
+    linksByIncId.set(idNorm, arr);
+  }
+
+  const out = new Map<string, AllocationSummary>();
+  for (const inc of incomes) {
+    const idNorm = inc.incId.trim().toLowerCase();
+    const links = linksByIncId.get(idNorm) ?? [];
+    out.set(
+      incomeRecordKey(inc),
+      summarizeAllocation(toCents(Math.abs(inc.amount)), links, allLinks, (l) => l.bankUniqueId)
+    );
+  }
+  return out;
+}
+
 export interface ValidationResult {
   valid: boolean;
   errors: string[];
@@ -452,7 +581,8 @@ export function validateNewReconLinks(
   existingLinks: ReconLink[],
   candidates: NewReconLinkInput[],
   bankEntries: BankLedgerEntry[],
-  expenses: ExpenseRecord[]
+  expenses: ExpenseRecord[],
+  incomes: IncomeRecord[] = []
 ): ValidationResult {
   const errors: string[] = [];
   const normalizedLinks: ReconLink[] = [];
@@ -475,6 +605,14 @@ export function validateNewReconLinks(
     const idNorm = exp.expId.trim().toLowerCase();
     if (idNorm && !expById.has(idNorm)) {
       expById.set(idNorm, exp);
+    }
+  }
+
+  const incById = new Map<string, IncomeRecord>();
+  for (const inc of incomes) {
+    const idNorm = inc.incId.trim().toLowerCase();
+    if (idNorm && !incById.has(idNorm)) {
+      incById.set(idNorm, inc);
     }
   }
 
@@ -552,6 +690,22 @@ export function validateNewReconLinks(
         continue;
       }
       targetAllocatedCents.set(tMapKey, nextExpAlloc);
+    } else if (cand.targetType === 'Income') {
+      const inc = incById.get(tNorm);
+      if (!inc) {
+        errors.push(`Income ${targetId} was not found in Income_Ledger.`);
+        continue;
+      }
+      const tMapKey = `${cand.targetType}::${tNorm}`;
+      const nextIncAlloc = (targetAllocatedCents.get(tMapKey) ?? 0) + allocCents;
+      const incLimitCents = toCents(Math.abs(inc.amount));
+      if (nextIncAlloc > incLimitCents + RECON_PENNY_TOLERANCE_CENTS) {
+        errors.push(
+          `Income ${targetId} would be over-allocated ($${fromCents(nextIncAlloc).toFixed(2)} > $${fromCents(incLimitCents).toFixed(2)}).`
+        );
+        continue;
+      }
+      targetAllocatedCents.set(tMapKey, nextIncAlloc);
     }
 
     existingPairSet.add(pKey);
@@ -584,6 +738,7 @@ export function validateNewReconLinks(
 export interface DerivedLedgerPatchesResult {
   bankUpdatesByTab: Record<AccountType, LinkedBankFieldPatch[]>;
   expenseUpdates: LinkedExpenseFieldPatch[];
+  incomeUpdates: LinkedIncomeFieldPatch[];
 }
 
 /**
@@ -595,19 +750,25 @@ export function computeDerivedLedgerSyncPatches(
   bankEntries: BankLedgerEntry[],
   expenses: ExpenseRecord[],
   options?: {
+    /** Optional Income_Ledger records to compute derived patches for */
+    incomes?: IncomeRecord[];
     /** When provided, only compute patches for records matching these IDs */
     touchedBankIds?: Set<string>;
     touchedExpenseIds?: Set<string>;
+    touchedIncomeIds?: Set<string>;
   }
 ): DerivedLedgerPatchesResult {
+  const incomes = options?.incomes ?? [];
   const bankAllocMap = computeBankAllocationMap(bankEntries, effectiveLinks);
   const expAllocMap = computeExpenseAllocationMap(expenses, effectiveLinks);
+  const incAllocMap = computeIncomeAllocationMap(incomes, effectiveLinks);
 
   const bankUpdatesByTab: Record<AccountType, LinkedBankFieldPatch[]> = {
     Puja: [],
     Regular: [],
   };
   const expenseUpdates: LinkedExpenseFieldPatch[] = [];
+  const incomeUpdates: LinkedIncomeFieldPatch[] = [];
 
   for (const entry of bankEntries) {
     if (entry.tx.reviewStatus === 'discarded') continue;
@@ -724,5 +885,61 @@ export function computeDerivedLedgerSyncPatches(
     }
   }
 
-  return { bankUpdatesByTab, expenseUpdates };
+  for (const inc of incomes) {
+    if (typeof inc.sheetRowNumber !== 'number' || inc.sheetRowNumber < 1) continue;
+
+    const incIdNorm = inc.incId.trim().toLowerCase();
+    if (options?.touchedIncomeIds && !options.touchedIncomeIds.has(incIdNorm)) continue;
+
+    const summary = incAllocMap.get(incomeRecordKey(inc));
+    if (!summary) continue;
+
+    const expectedReconSourceId = formatIdList(summary.partnerIds);
+    const currentReconSourceId = inc.reconSourceId.trim();
+    const currentNormalizedReconSourceId = formatIdList(parseIdList(currentReconSourceId));
+    const expectedReconSource = summary.derivedReconSource ?? '';
+    const currentReconSource = inc.reconSource.trim();
+
+    const patch: LinkedIncomeFieldPatch = {
+      sheetRowNumber: inc.sheetRowNumber,
+    };
+    let changed = false;
+
+    if (summary.links.length > 0) {
+      if (expectedReconSource && currentReconSource !== expectedReconSource) {
+        patch.reconSource = expectedReconSource;
+        changed = true;
+      }
+      if (
+        currentNormalizedReconSourceId.toLowerCase() !==
+        expectedReconSourceId.toLowerCase()
+      ) {
+        patch.reconSourceId = expectedReconSourceId;
+        changed = true;
+      }
+      if (inc.isRecon !== summary.derivedIsRecon) {
+        patch.isRecon = summary.derivedIsRecon;
+        changed = true;
+      }
+    } else if (options?.touchedIncomeIds?.has(incIdNorm)) {
+      if (currentReconSource !== '') {
+        patch.reconSource = '';
+        changed = true;
+      }
+      if (currentReconSourceId !== '') {
+        patch.reconSourceId = '';
+        changed = true;
+      }
+      if (inc.isRecon !== 'No') {
+        patch.isRecon = 'No';
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      incomeUpdates.push(patch);
+    }
+  }
+
+  return { bankUpdatesByTab, expenseUpdates, incomeUpdates };
 }

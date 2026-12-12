@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 const DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
 const ALLOWED_TOKEN_HOSTS = new Set(['oauth2.googleapis.com', 'accounts.google.com']);
-const SHEETS_READONLY_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
+const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
 
 export interface ServiceAccountCredentials {
   clientEmail: string;
@@ -291,7 +291,7 @@ export async function getServiceAccountAccessToken(): Promise<string> {
   const payload = base64UrlEncode(
     JSON.stringify({
       iss: creds.clientEmail,
-      scope: SHEETS_READONLY_SCOPE,
+      scope: SHEETS_SCOPE,
       aud: creds.tokenUri,
       iat,
       exp,

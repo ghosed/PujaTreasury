@@ -22,6 +22,7 @@ import {
   verifyViewerOtp,
 } from './server/authService.ts';
 import { fetchServerChatbotData } from './server/chatbotDataService.ts';
+import { extractLoginRequestMeta } from './server/loginAuditLogger.ts';
 
 async function startServer() {
   const app = express();
@@ -46,8 +47,9 @@ async function startServer() {
           ? ((req.body as { accessToken: string }).accessToken).trim()
           : '';
       const googleAccessToken = bearer || bodyToken;
+      const meta = extractLoginRequestMeta(req);
 
-      const session = await verifyGoogleAccessTokenAndIssueAdminSession(googleAccessToken);
+      const session = await verifyGoogleAccessTokenAndIssueAdminSession(googleAccessToken, meta);
       res.json(session);
     } catch (err) {
       if (err instanceof AuthHttpError) {
@@ -66,8 +68,11 @@ async function startServer() {
         typeof (req.body as { email?: unknown } | undefined)?.email === 'string'
           ? (req.body as { email: string }).email
           : '';
-      const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-      const result = await requestViewerOtp(email, clientIp);
+      const meta = extractLoginRequestMeta(req);
+      const result = await requestViewerOtp(email, meta.ip || 'unknown', {
+        userAgent: meta.userAgent,
+        country: meta.country,
+      });
       res.json(result);
     } catch (err) {
       if (err instanceof AuthHttpError) {
@@ -85,7 +90,12 @@ async function startServer() {
       const body = req.body as { email?: unknown; code?: unknown } | undefined;
       const email = typeof body?.email === 'string' ? body.email : '';
       const code = typeof body?.code === 'string' ? body.code : '';
-      const session = await verifyViewerOtp(email, code);
+      const meta = extractLoginRequestMeta(req);
+      const session = await verifyViewerOtp(email, code, {
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        country: meta.country,
+      });
       res.json(session);
     } catch (err) {
       if (err instanceof AuthHttpError) {

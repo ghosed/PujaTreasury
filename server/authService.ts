@@ -16,6 +16,11 @@ import {
   isServiceAccountConfigured,
 } from './googleServiceAccount.ts';
 import { isOtpMailerConfigured, sendOtpEmail } from './otpMailer.ts';
+import {
+  dispatchLoginAuditEvent,
+  type LoginAuditEvent,
+  type LoginRequestMeta,
+} from './loginAuditLogger.ts';
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -226,62 +231,179 @@ export class AuthHttpError extends Error {
   }
 }
 
+function safeEmitLoginAudit(
+  event: LoginAuditEvent,
+  logAuditFn?: (event: LoginAuditEvent) => void | Promise<void>,
+  useDefaultDispatcher = true
+): void {
+  const fn = logAuditFn ?? (useDefaultDispatcher ? dispatchLoginAuditEvent : undefined);
+  if (!fn) return;
+  try {
+    void Promise.resolve(fn(event)).catch((err: unknown) => {
+      console.warn('[loginAudit] Audit callback failed:', err instanceof Error ? err.message : err);
+    });
+  } catch (err) {
+    console.warn('[loginAudit] Audit callback threw:', err instanceof Error ? err.message : err);
+  }
+}
+
 export async function verifyGoogleAccessTokenAndIssueAdminSession(
-  googleAccessToken: string
+  googleAccessToken: string,
+  meta?: LoginRequestMeta,
+  options?: {
+    findUserFn?: typeof findAuthorizedUser;
+    fetchUserInfoFn?: (token: string) => Promise<{
+      ok: boolean;
+      profile?: { email?: string; email_verified?: boolean; name?: string };
+    }>;
+    logAuditFn?: (event: LoginAuditEvent) => void | Promise<void>;
+  }
 ): Promise<AuthSessionResponse> {
   const token = googleAccessToken.trim();
+  const useDefaultInfra = !options?.findUserFn && !options?.fetchUserInfoFn;
   if (!token) {
+    safeEmitLoginAudit(
+      {
+        email: '(unknown)',
+        role: 'Admin',
+        authMode: 'Google sign-in',
+        outcome: 'Failed',
+        event: 'Invalid Token',
+        reason: 'Missing Google access token',
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+        country: meta?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError('Google access token is required.', 400);
   }
 
-  const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  let profile: { email?: string; email_verified?: boolean; name?: string } | undefined;
+  let userInfoOk = false;
 
-  if (!userInfoRes.ok) {
+  if (options?.fetchUserInfoFn) {
+    const res = await options.fetchUserInfoFn(token);
+    userInfoOk = res.ok;
+    profile = res.profile;
+  } else {
+    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    userInfoOk = userInfoRes.ok;
+    if (userInfoOk) {
+      profile = (await userInfoRes.json()) as {
+        email?: string;
+        email_verified?: boolean;
+        name?: string;
+      };
+    }
+  }
+
+  if (!userInfoOk || !profile) {
+    safeEmitLoginAudit(
+      {
+        email: '(unknown)',
+        role: 'Admin',
+        authMode: 'Google sign-in',
+        outcome: 'Failed',
+        event: 'Invalid Token',
+        reason: 'Unable to verify Google OAuth session token',
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+        country: meta?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError(
       'Unable to verify your Google sign-in session. Please sign in with Google again.',
       401
     );
   }
 
-  const profile = (await userInfoRes.json()) as {
-    email?: string;
-    email_verified?: boolean;
-    name?: string;
-  };
-
   const verifiedEmail = typeof profile.email === 'string' ? profile.email.trim().toLowerCase() : '';
+  const profileName = profile.name?.trim() || '';
   if (!verifiedEmail || !isValidEmailFormat(verifiedEmail) || profile.email_verified === false) {
+    safeEmitLoginAudit(
+      {
+        email: verifiedEmail || '(unknown)',
+        name: profileName,
+        role: 'Unauthorized',
+        authMode: 'Google sign-in',
+        outcome: 'Failed',
+        event: 'Login Denied',
+        reason: 'Google account does not have a verified email address',
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+        country: meta?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError('Your Google account does not have a verified email address.', 403);
   }
 
+  const lookupFn = options?.findUserFn ?? findAuthorizedUser;
   let authorizedUser;
   try {
-    authorizedUser = await findAuthorizedUser(
-      verifiedEmail,
-      'Admin',
-      'Google sign-in',
-      token
-    );
+    authorizedUser = await lookupFn(verifiedEmail, 'Admin', 'Google sign-in', token);
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Unable to read AI_Chatbot_Users sheet.';
     throw new AuthHttpError(detail, 502);
   }
 
   if (!authorizedUser) {
+    safeEmitLoginAudit(
+      {
+        email: verifiedEmail,
+        name: profileName,
+        role: 'Unauthorized',
+        authMode: 'Google sign-in',
+        outcome: 'Failed',
+        event: 'Login Denied',
+        reason: 'Account not authorized or inactive for Admin (Google sign-in) access',
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+        country: meta?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError(
       `Account "${verifiedEmail}" is not authorized for Admin (Google sign-in) access in AI_Chatbot_Users. If you have Viewer (OTP) access, sign in using Email OTP instead.`,
       403
     );
   }
 
-  return issueSessionToken({
+  const session = issueSessionToken({
     email: authorizedUser.email,
-    name: profile.name?.trim() || authorizedUser.name,
+    name: profileName || authorizedUser.name,
     role: 'Admin',
     authMode: 'Google sign-in',
   });
+  const verifiedPayload = verifySessionToken(session.sessionToken);
+
+  safeEmitLoginAudit(
+    {
+      email: authorizedUser.email,
+      name: session.user.name,
+      role: 'Admin',
+      authMode: 'Google sign-in',
+      outcome: 'Success',
+      event: 'Login Success',
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+      country: meta?.country,
+      sessionIdPrefix: verifiedPayload?.sid.slice(0, 8),
+      fallbackAccessToken: token,
+    },
+    options?.logAuditFn,
+    useDefaultInfra
+  );
+
+  return session;
 }
 
 export interface OtpRequestResult {
@@ -295,6 +417,9 @@ export async function requestViewerOtp(
   options?: {
     sendEmailFn?: (toEmail: string, code: string, name?: string) => Promise<void>;
     findUserFn?: typeof findAuthorizedUser;
+    userAgent?: string;
+    country?: string;
+    logAuditFn?: (event: LoginAuditEvent) => void | Promise<void>;
   }
 ): Promise<OtpRequestResult> {
   const email = rawEmail.trim().toLowerCase();
@@ -324,6 +449,22 @@ export async function requestViewerOtp(
   const existing = pendingOtps.get(email);
   if (existing && now - existing.requestedAt < OTP_RESEND_COOLDOWN_MS) {
     const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - existing.requestedAt)) / 1000);
+    safeEmitLoginAudit(
+      {
+        email,
+        name: existing.name,
+        role: 'Viewer',
+        authMode: 'OTP',
+        outcome: 'Failed',
+        event: 'Rate Limited',
+        reason: 'OTP resend cooldown active',
+        ip: clientIp,
+        userAgent: options?.userAgent,
+        country: options?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError(
       `Please wait ${waitSec} seconds before requesting another verification code.`,
       429
@@ -334,6 +475,21 @@ export async function requestViewerOtp(
     !recordAndCheckRateLimit(ipRequestHistory, clientIp || 'unknown', OTP_MAX_REQUESTS_PER_IP, now) ||
     !recordAndCheckRateLimit(emailRequestHistory, email, OTP_MAX_REQUESTS_PER_EMAIL, now)
   ) {
+    safeEmitLoginAudit(
+      {
+        email,
+        role: 'Viewer',
+        authMode: 'OTP',
+        outcome: 'Failed',
+        event: 'Rate Limited',
+        reason: 'Too many OTP requests within 15-minute window',
+        ip: clientIp,
+        userAgent: options?.userAgent,
+        country: options?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError(
       'Too many verification code requests. Please wait 15 minutes before trying again.',
       429
@@ -349,8 +505,23 @@ export async function requestViewerOtp(
     throw new AuthHttpError(detail, 502);
   }
 
-  // Anti-enumeration: return generic success message even if not listed
+  // Anti-enumeration: return generic success message even if not listed, while logging silently
   if (!authorizedViewer) {
+    safeEmitLoginAudit(
+      {
+        email,
+        role: 'Unauthorized',
+        authMode: 'OTP',
+        outcome: 'Failed',
+        event: 'OTP Denied',
+        reason: 'Email not registered or inactive for Viewer (OTP) access',
+        ip: clientIp,
+        userAgent: options?.userAgent,
+        country: options?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     return {
       message:
         'If this email is registered for Viewer (OTP) access in AI_Chatbot_Users, a 6-digit verification code has been sent.',
@@ -385,15 +556,35 @@ export async function verifyViewerOtp(
   rawCode: string,
   options?: {
     findUserFn?: typeof findAuthorizedUser;
+    ip?: string;
+    userAgent?: string;
+    country?: string;
+    logAuditFn?: (event: LoginAuditEvent) => void | Promise<void>;
   }
 ): Promise<AuthSessionResponse> {
   const email = rawEmail.trim().toLowerCase();
   const code = rawCode.replace(/\s+/g, '');
+  const useDefaultInfra = !options?.findUserFn;
 
   if (!isValidEmailFormat(email)) {
     throw new AuthHttpError('Please enter a valid email address.', 400);
   }
   if (!/^\d{6}$/.test(code)) {
+    safeEmitLoginAudit(
+      {
+        email,
+        role: 'Viewer',
+        authMode: 'OTP',
+        outcome: 'Failed',
+        event: 'OTP Failed',
+        reason: 'Malformed verification code',
+        ip: options?.ip,
+        userAgent: options?.userAgent,
+        country: options?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError('Please enter the 6-digit verification code.', 400);
   }
 
@@ -403,11 +594,43 @@ export async function verifyViewerOtp(
   const record = pendingOtps.get(email);
   if (!record || record.expiresAt <= now) {
     pendingOtps.delete(email);
+    safeEmitLoginAudit(
+      {
+        email,
+        name: record?.name,
+        role: 'Viewer',
+        authMode: 'OTP',
+        outcome: 'Failed',
+        event: 'OTP Failed',
+        reason: 'Invalid or expired verification code',
+        ip: options?.ip,
+        userAgent: options?.userAgent,
+        country: options?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError('Invalid or expired verification code. Please request a new code.', 401);
   }
 
   if (record.attempts >= OTP_MAX_VERIFY_ATTEMPTS) {
     pendingOtps.delete(email);
+    safeEmitLoginAudit(
+      {
+        email,
+        name: record.name,
+        role: 'Viewer',
+        authMode: 'OTP',
+        outcome: 'Failed',
+        event: 'Rate Limited',
+        reason: 'Maximum OTP verification attempts exceeded',
+        ip: options?.ip,
+        userAgent: options?.userAgent,
+        country: options?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError(
       'Too many invalid attempts for this code. Please request a new verification code.',
       429
@@ -423,11 +646,43 @@ export async function verifyViewerOtp(
     record.attempts += 1;
     if (record.attempts >= OTP_MAX_VERIFY_ATTEMPTS) {
       pendingOtps.delete(email);
+      safeEmitLoginAudit(
+        {
+          email,
+          name: record.name,
+          role: 'Viewer',
+          authMode: 'OTP',
+          outcome: 'Failed',
+          event: 'Rate Limited',
+          reason: 'Too many invalid OTP attempts',
+          ip: options?.ip,
+          userAgent: options?.userAgent,
+          country: options?.country,
+        },
+        options?.logAuditFn,
+        useDefaultInfra
+      );
       throw new AuthHttpError(
         'Too many invalid attempts for this code. Please request a new verification code.',
         429
       );
     }
+    safeEmitLoginAudit(
+      {
+        email,
+        name: record.name,
+        role: 'Viewer',
+        authMode: 'OTP',
+        outcome: 'Failed',
+        event: 'OTP Failed',
+        reason: `Incorrect verification code (attempt ${record.attempts} of ${OTP_MAX_VERIFY_ATTEMPTS})`,
+        ip: options?.ip,
+        userAgent: options?.userAgent,
+        country: options?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError('Invalid or expired verification code.', 401);
   }
 
@@ -438,18 +693,54 @@ export async function verifyViewerOtp(
   const lookupFn = options?.findUserFn ?? findAuthorizedUser;
   const authorizedViewer = await lookupFn(email, 'Viewer', 'OTP');
   if (!authorizedViewer) {
+    safeEmitLoginAudit(
+      {
+        email,
+        name: record.name,
+        role: 'Unauthorized',
+        authMode: 'OTP',
+        outcome: 'Failed',
+        event: 'Login Denied',
+        reason: 'Viewer OTP access is no longer active in AI_Chatbot_Users',
+        ip: options?.ip,
+        userAgent: options?.userAgent,
+        country: options?.country,
+      },
+      options?.logAuditFn,
+      useDefaultInfra
+    );
     throw new AuthHttpError(
       'Viewer OTP access for this email is no longer active in AI_Chatbot_Users.',
       403
     );
   }
 
-  return issueSessionToken({
+  const session = issueSessionToken({
     email: authorizedViewer.email,
     name: authorizedViewer.name,
     role: 'Viewer',
     authMode: 'OTP',
   });
+  const verifiedPayload = verifySessionToken(session.sessionToken);
+
+  safeEmitLoginAudit(
+    {
+      email: authorizedViewer.email,
+      name: authorizedViewer.name,
+      role: 'Viewer',
+      authMode: 'OTP',
+      outcome: 'Success',
+      event: 'Login Success',
+      ip: options?.ip,
+      userAgent: options?.userAgent,
+      country: options?.country,
+      sessionIdPrefix: verifiedPayload?.sid.slice(0, 8),
+    },
+    options?.logAuditFn,
+    useDefaultInfra
+  );
+
+  return session;
 }
 
 export function clearOtpTestState(): void {
